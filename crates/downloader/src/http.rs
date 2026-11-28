@@ -3401,6 +3401,14 @@ async fn remove_published_temporary(path: &Path) {
             "could not remove finalized temporary file"
         );
     }
+    if let Err(error) = fs::remove_file(resource_identity_path(path)).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!(
+            error_code = "HTTP_RESUME_METADATA_CLEANUP_FAILED",
+            "could not remove finalized HTTP resume metadata"
+        );
+    }
 }
 
 fn parse_retry_after(response: &Response) -> Option<Duration> {
@@ -3921,9 +3929,48 @@ async fn remove_expected_sha256(destination: &Path) {
 mod tests {
     use super::{
         context_headers_for_source, is_blocked_target, redirect_target_is_safe,
-        validate_http_source_url,
+        remove_published_temporary, resource_identity_path, validate_http_source_url,
     };
     use reqwest::Url;
+
+    #[tokio::test]
+    async fn published_download_cleanup_removes_resume_metadata() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock is after the Unix epoch")
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "fetchx-http-cleanup-{}-{unique}",
+            std::process::id()
+        ));
+        tokio::fs::create_dir(&directory)
+            .await
+            .expect("create isolated test directory");
+        let temporary = directory.join("video.mkv.part");
+        let metadata = resource_identity_path(&temporary);
+        tokio::fs::write(&temporary, b"partial")
+            .await
+            .expect("write temporary download");
+        tokio::fs::write(&metadata, b"resume identity")
+            .await
+            .expect("write resume metadata");
+
+        remove_published_temporary(&temporary).await;
+
+        assert!(
+            !tokio::fs::try_exists(&temporary)
+                .await
+                .expect("check temporary file")
+        );
+        assert!(
+            !tokio::fs::try_exists(&metadata)
+                .await
+                .expect("check resume metadata")
+        );
+        tokio::fs::remove_dir(&directory)
+            .await
+            .expect("remove isolated test directory");
+    }
 
     #[test]
     fn rejects_local_private_network_targets() {
