@@ -366,6 +366,7 @@ session/state contract exists.
 ```text
 ┌────────────────────────────────────┐
 │ FetchX                 [profile]   │
+│          09:41 · Sunday, Nov 29    │
 │      Search or type URL            │
 │   Downloads · live queue count     │
 │ Top sites                          │
@@ -378,14 +379,17 @@ session/state contract exists.
 
 - Visual reference: [Brave Browser UI kit](https://www.figma.com/community/file/1032081846581442397/brave-browser-ui-kit) and
   [Brave's Android New Tab Page](https://support.brave.app/hc/en-us/articles/36070347466509-How-do-I-customize-the-New-Tab-Page-on-Android).
-- Use a recognizable browser start-page rhythm: brand, search, one compact live
-  status card, then a horizontal top-sites strip.
+- Use a recognizable browser start-page rhythm: brand and profile, a locale-aware
+  clock, search, one compact live status card, then a responsive top-sites grid.
 - The central search affordance opens the existing address editor; it does not create
   a separate search flow or duplicate URL state.
 - Keep the download card factual and driven by the current queue. Do not invent privacy
   counters or show zero-value metrics as decoration.
 - Use the existing essentials/most-visited data.
 - Keep the profile/space identity visible but compact.
+- Keep the clock local to the new-tab page and update it at minute boundaries.
+- Show up to eight top sites in rows of four where space permits; wrap naturally on
+  narrower screens.
 - Show a clear empty state when there are no history/bookmark/essential entries.
 - Keep Bookmarks and History as quiet secondary shortcuts; Tabs remain in the browser bar.
 - Do not add news feeds, sponsored content, weather, or unrelated personalization.
