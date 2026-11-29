@@ -189,6 +189,13 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
 
 .nav-item:hover { background: var(--color-sidebar-hover); color: var(--text); }
 
+.nav-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  color: currentColor;
+}
+
 /* Use the selected accent to distinguish the active category. */
 .nav-item--active {
   background: var(--accent-subtle);
@@ -214,8 +221,7 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
 
 .nav-item--active .nav-count { color: var(--accent); }
 
-.sidebar-footer-nav { border-top: 1px solid var(--border); padding: 4px 8px; }
-.nav-item-settings  { color: var(--color-sidebar-text); }
+.sidebar-mobile-nav { display: none; }
 
 /* ============================================================
    Main area
@@ -235,13 +241,19 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
 
 .toolbar {
   display: flex;
-  align-items: center;
-  gap: 16px;
-  height: var(--toolbar-height);
+  flex-direction: column;
+  align-items: stretch;
   padding: 0 24px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+.toolbar-heading-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
 }
 
 .toolbar-left { display: flex; align-items: baseline; gap: 8px; flex: none; }
@@ -265,12 +277,112 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
   margin-left: auto;
 }
 
+.toolbar-action-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 56px;
+  border-top: 1px solid var(--border-light);
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+.toolbar-action-row::-webkit-scrollbar { display: none; }
+
+.toolbar-command {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 60px;
+  min-height: 48px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+              color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+              transform 100ms ease;
+}
+
+.toolbar-command:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.toolbar-command:active:not(:disabled) { transform: scale(0.98); }
+
+.toolbar-command:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.toolbar-command--primary {
+  flex-direction: row;
+  gap: 8px;
+  min-width: 132px;
+  padding: 0 12px;
+  border-color: var(--accent-border);
+  background: var(--accent-subtle);
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.toolbar-command--primary:hover {
+  border-color: var(--accent-border-muted);
+  background: var(--accent-border-muted);
+  color: var(--accent);
+}
+
+.toolbar-command--delete:not(:disabled) { color: var(--red); }
+.toolbar-command--delete:not(:disabled):hover { background: var(--red-bg); }
+
+.toolbar-command-icon {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.toolbar-command-separator {
+  width: 1px;
+  height: 32px;
+  margin: 0 3px;
+  background: var(--border);
+  flex: 0 0 1px;
+}
+
 .queue-schedule-status {
   color: var(--text-3);
   font-family: "IBM Plex Mono", Consolas, monospace;
   font-size: 11px;
   letter-spacing: 0;
   white-space: nowrap;
+}
+
+@media (min-width: 1150px) {
+  .toolbar-command {
+    min-width: 72px;
+    padding-right: 8px;
+    padding-left: 8px;
+    font-size: 12px;
+  }
+
+  .toolbar-command--primary {
+    min-width: 156px;
+    font-size: 13px;
+  }
 }
 
 .toolbar-version {
@@ -488,6 +600,9 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
 
 .download-list { display: flex; flex-direction: column; gap: 6px; }
 
+.download-column-header { display: none; }
+.download-cell { display: none; }
+
 /* ============================================================
    Download card — Pass 1 spacing, Pass 2 color, Pass 7 details,
                    Pass 9 motion
@@ -602,6 +717,145 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
 .download-actions {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
   gap: 4px; flex-shrink: 0; max-width: 220px;
+}
+
+@media (min-width: 900px) {
+  .download-pane--downloads {
+    padding: 0 24px 20px;
+  }
+
+  .download-pane--downloads:has(.empty-state) {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .download-column-header,
+  .download-card {
+    display: grid;
+    grid-template-columns: 26px minmax(110px, 1.8fr) minmax(72px, 0.9fr) 78px minmax(76px, 1fr) 72px 86px minmax(60px, auto);
+    align-items: center;
+    gap: 8px;
+  }
+
+  .download-column-header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    min-height: 40px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-3);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .download-column-header > span:not(.download-column-select) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .download-column-select {
+    display: flex;
+    justify-content: center;
+  }
+
+  .download-column-select input {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .download-list { gap: 0; }
+
+  .download-card {
+    min-height: 58px;
+    padding: 9px 12px;
+    border: 0;
+    border-bottom: 1px solid var(--border-light);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .download-card:hover { border-color: var(--border-light); background: var(--surface-2); }
+  .download-card--selected { background: var(--accent-selected); }
+  .download-card--checked { background: var(--accent-checked); }
+  .download-card::before { top: 0; bottom: 0; }
+
+  .row-checkbox-wrap {
+    justify-content: center;
+    padding-top: 0;
+  }
+
+  .download-title .status,
+  .download-title .badge-scheduled,
+  .download-main > .progress-track,
+  .download-main > .download-meta { display: none; }
+
+  .download-cell {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-2);
+    font-family: "IBM Plex Mono", Consolas, monospace;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .download-cell-size {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .download-cell-progress {
+    width: 100%;
+    height: 3px;
+    margin: 0;
+  }
+
+  .download-cell-status {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    font-family: inherit;
+  }
+
+  .download-cell-status .status { max-width: 100%; }
+  .download-cell-status .badge-scheduled { display: block; font-size: 9px; }
+  .download-cell-speed { color: var(--text-2); }
+  .download-cell-speed .download-sparkline { display: none; }
+  .download-cell-added { color: var(--text-3); }
+
+  .download-actions {
+    justify-content: flex-start;
+    max-width: none;
+  }
+
+  .download-actions .button { height: 28px; padding: 0 7px; }
+
+  .content-area--split .download-column-header { display: none; }
+  .content-area--split .download-list { gap: 6px; }
+  .content-area--split .download-card {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    padding: 12px 16px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius);
+  }
+  .content-area--split .download-cell { display: none; }
+  .content-area--split .download-title .status,
+  .content-area--split .download-title .badge-scheduled { display: inline-block; }
+  .content-area--split .download-main > .progress-track { display: block; }
+  .content-area--split .download-main > .download-meta { display: flex; }
 }
 
 /* ============================================================
@@ -1300,8 +1554,8 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
 
   .sidebar {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "brand settings" "nav nav";
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "brand" "nav";
     width: 100%;
     overflow: hidden;
     border-right: 0;
@@ -1318,40 +1572,83 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
 
   .nav-list {
     grid-area: nav;
-    display: flex;
-    overflow-x: auto;
-    padding: 4px 8px 8px;
-    gap: 2px;
+    display: none;
   }
 
-  .nav-list li { flex: 0 0 auto; }
-
-  .nav-item {
-    width: auto;
-    min-height: 32px;
-    padding: 0 10px;
-    white-space: nowrap;
+  .sidebar-mobile-nav {
+    display: block;
+    grid-area: nav;
+    padding: 8px 12px;
   }
 
-  .sidebar-footer-nav { grid-area: settings; border: 0; padding: 4px 8px; }
+  .nav-select {
+    width: 100%;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    background: var(--surface);
+  }
+
+  .nav-select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
   .snapshot-bar { display: none; }
 
   .toolbar {
-    height: auto;
+    padding: 8px 16px 0;
+  }
+  .toolbar-heading-row {
     min-height: 0;
-    padding: 12px 16px;
+    padding: 4px 0 8px;
     align-items: stretch;
     flex-direction: column;
     gap: 8px;
   }
   .toolbar-controls { width: 100%; margin-left: 0; }
   .search-input { width: auto; min-width: 0; flex: 1 1 0; }
+  .toolbar-action-row {
+    min-height: 44px;
+    flex-wrap: nowrap;
+    overflow-x: visible;
+    padding: 4px 0;
+  }
+  .toolbar-command:not(.toolbar-command--primary):not(.toolbar-command--delete-selected):not(.toolbar-command--mobile-visible),
+  .toolbar-command-separator { display: none; }
+  .toolbar-command--primary { min-height: 36px; }
+  .download-pane--downloads { padding: 20px 12px; }
+  .download-column-header,
+  .download-cell { display: none; }
   .toast-stack { bottom: 64px; right: 12px; left: 12px; max-width: none; }
   .toast { min-width: 0; max-width: none; }
   .content-area--split .detail-panel { display: none; }
   .download-card { flex-direction: column; }
   .download-main { width: 100%; }
   .download-actions { justify-content: flex-start; width: 100%; }
+}
+
+@media (min-width: 721px) and (max-width: 899px) {
+  .toolbar-action-row {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    padding: 4px 0;
+  }
+
+  .toolbar-command {
+    flex-direction: row;
+    gap: 6px;
+    min-width: 0;
+    min-height: 36px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .toolbar-command--primary { min-width: 132px; }
+  .toolbar-command-icon { width: 14px; height: 14px; }
+  .toolbar-command-separator { height: 20px; }
 }
 
 @media (max-width: 740px) {
@@ -1373,28 +1670,6 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
   .browser-extension-item > :nth-child(4) {
     grid-column: 3;
     grid-row: 1 / span 2;
-  }
-}
-
-@media (min-width: 721px) and (max-width: 820px) {
-  .toolbar {
-    height: auto;
-    min-height: 0;
-    padding: 12px 24px;
-    align-items: stretch;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .toolbar-controls {
-    width: 100%;
-    margin-left: 0;
-  }
-
-  .search-input {
-    width: auto;
-    min-width: 0;
-    flex: 1 1 0;
   }
 }
 

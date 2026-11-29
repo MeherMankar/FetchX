@@ -4,7 +4,6 @@ interface BulkActionBarProps {
   canCancelAny: boolean;
   onPauseAll: () => void;
   onCancelAll: () => void;
-  onDeleteAll: () => void;
   onClearSelection: () => void;
 }
 
@@ -19,7 +18,6 @@ export function BulkActionBar({
   canCancelAny,
   onPauseAll,
   onCancelAll,
-  onDeleteAll,
   onClearSelection,
 }: BulkActionBarProps) {
   return (
@@ -38,9 +36,6 @@ export function BulkActionBar({
             Cancel
           </button>
         )}
-        <button className="button button-danger" onClick={onDeleteAll}>
-          Delete
-        </button>
         <button className="button button-secondary" onClick={onClearSelection}>
           Clear selection
         </button>

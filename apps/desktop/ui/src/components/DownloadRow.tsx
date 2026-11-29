@@ -77,6 +77,9 @@ export const DownloadRow = memo(function DownloadRow({
   const { progress } = download;
   const pct = progress.percentage_basis_points;
   const isLegacyAria2 = download.engine === "aria2";
+  const sizeLabel = progress.total_bytes === null
+    ? formatBytes(progress.downloaded_bytes)
+    : formatBytes(progress.total_bytes);
 
   // Trigger lazy schedule fetch for schedulable downloads.
   onEnsureSchedule(download);
@@ -199,6 +202,51 @@ export const DownloadRow = memo(function DownloadRow({
           </div>
         )}
       </div>
+
+      <div
+        className="download-cell download-cell-size"
+        title={`${formatBytes(progress.downloaded_bytes)} downloaded${progress.total_bytes === null ? "" : ` of ${formatBytes(progress.total_bytes)}`}`}
+      >
+        <span>{sizeLabel}</span>
+        <progress
+          className="progress-track download-cell-progress"
+          aria-label={`Progress: ${formatPercent(pct)}`}
+          value={pct === null ? 0 : pct / 100}
+          max={100}
+        />
+      </div>
+
+      <div className="download-cell download-cell-status">
+        <span className={`status status-${download.status}`}>
+          {STATUS_LABELS[download.status] ?? download.status}
+        </span>
+        {schedule?.enabled && (
+          <span
+            className="badge-scheduled"
+            title={`Scheduled: ${formatDatetime(schedule.scheduled_at_ms)}`}
+          >
+            Scheduled
+          </span>
+        )}
+      </div>
+
+      <div className="download-cell download-cell-speed">
+        <span>{isActive(download.status) ? formatSpeed(progress.speed_bytes_per_second) : "—"}</span>
+        {isActive(download.status) && speedHistory && speedHistory.length >= 3 && (
+          <Sparkline data={speedHistory} width={56} height={16} />
+        )}
+      </div>
+
+      <span className="download-cell download-cell-eta">
+        {isActive(download.status) ? formatEta(progress.estimated_remaining_seconds) : "—"}
+      </span>
+
+      <span
+        className="download-cell download-cell-added"
+        title={formatDatetime(download.created_at)}
+      >
+        {formatRelativeTime(download.created_at)}
+      </span>
 
       {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
       <div

@@ -220,6 +220,11 @@ export function App() {
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; download: Download } | null>(null);
   const [theme, setTheme] = useState(() => localStorage.getItem("fetchx_theme") ?? "dark");
   const [accent, setAccent] = useState(() => localStorage.getItem("fetchx_accent") ?? "sky");
+  const selectSection = useCallback((section: NavSection) => {
+    setNavSection(section);
+    setSelectedId(null);
+    setCheckedIds(new Set());
+  }, []);
   const searchRef = useRef<HTMLInputElement>(null);
   const prevCompletedRef = useRef<Set<string>>(new Set());
   const lastNotificationRef = useRef('');
@@ -458,6 +463,12 @@ export function App() {
   );
 
   const sorted = useMemo(() => sortDownloads(filtered, sort), [filtered, sort]);
+  const selectedVisibleCount = useMemo(
+    () => sorted.reduce((count, download) => count + Number(checkedIds.has(download.id)), 0),
+    [sorted, checkedIds],
+  );
+  const allVisibleSelected = sorted.length > 0 && selectedVisibleCount === sorted.length;
+  const someVisibleSelected = selectedVisibleCount > 0;
 
   const selectedDownload = useMemo(
     () => (selectedId ? downloads.find((d) => d.id === selectedId) ?? null : null),
@@ -596,6 +607,18 @@ export function App() {
     if (!ids.length) return;
     setConfirm({ kind: "delete-bulk", ids });
   }, [checkedIds]);
+
+  const toggleSelectAllVisible = useCallback(() => {
+    setCheckedIds((prev) => {
+      const allVisibleSelected = sorted.length > 0 && sorted.every((download) => prev.has(download.id));
+      const next = new Set(prev);
+      for (const download of sorted) {
+        if (allVisibleSelected) next.delete(download.id);
+        else next.add(download.id);
+      }
+      return next;
+    });
+  }, [sorted]);
 
   // -------------------------------------------------------------------------
   // Confirmation execution
@@ -839,11 +862,7 @@ export function App() {
         active={navSection}
         counts={counts}
         snapshot={snapshot}
-        onSelect={(section) => {
-          setNavSection(section);
-          setSelectedId(null);
-          setCheckedIds(new Set());
-        }}
+        onSelect={selectSection}
       />
 
       <div className="app-main">
@@ -861,8 +880,13 @@ export function App() {
           onToggleQueueDispatch={() => { void toggleQueueDispatch(); }}
           onAddClick={() => openAddDialog()}
           onBatchClick={() => setShowBatchDialog(true)}
+          onDeleteSelected={handleBulkDelete}
+          onOpenQueues={() => selectSection("queued")}
+          onOpenSettings={() => selectSection("settings")}
           activeCount={activeCount}
           pausedCount={pausedCount}
+          queuedCount={snapshot?.queued_count ?? 0}
+          checkedCount={checkedIds.size}
           onPauseAll={handlePauseAll}
           onResumeAll={handleResumeAll}
           appVersion={appVersion}
@@ -933,7 +957,6 @@ export function App() {
             canCancelAny={canCancelAny}
             onPauseAll={handleBulkPause}
             onCancelAll={handleBulkCancel}
-            onDeleteAll={handleBulkDelete}
             onClearSelection={() => setCheckedIds(new Set())}
           />
         )}
@@ -953,7 +976,7 @@ export function App() {
         ) : (
         <div className={`content-area${selectedDownload ? " content-area--split" : ""}`}>
           <div
-            className={`download-pane${isDragging ? " download-pane--drag-over" : ""}`}
+            className={`download-pane download-pane--downloads${isDragging ? " download-pane--drag-over" : ""}`}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
@@ -971,6 +994,29 @@ export function App() {
                 <button onClick={() => dismissBanner(banner.id)}>Dismiss</button>
               </div>
             ))}
+
+            <div className="download-column-header" aria-label="Download columns">
+              <span className="download-column-select">
+                <input
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  ref={(input) => {
+                    if (input) input.indeterminate = someVisibleSelected && !allVisibleSelected;
+                  }}
+                  onChange={toggleSelectAllVisible}
+                  disabled={sorted.length === 0 || loading}
+                  aria-label="Select all visible downloads"
+                  title="Select all visible downloads"
+                />
+              </span>
+              <span>Name</span>
+              <span>Size</span>
+              <span>Status</span>
+              <span>Speed</span>
+              <span>Time Left</span>
+              <span>Date Added</span>
+              <span aria-hidden="true" />
+            </div>
 
             {loading ? (
               <div className="empty-state" role="status">
