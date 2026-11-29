@@ -207,7 +207,10 @@ export const DownloadRow = memo(function DownloadRow({
         className="download-cell download-cell-size"
         title={`${formatBytes(progress.downloaded_bytes)} downloaded${progress.total_bytes === null ? "" : ` of ${formatBytes(progress.total_bytes)}`}`}
       >
-        <span>{sizeLabel}</span>
+        <span>
+          {sizeLabel}
+          {pct !== null ? ` · ${formatPercent(pct)}` : ""}
+        </span>
         <progress
           className="progress-track download-cell-progress"
           aria-label={`Progress: ${formatPercent(pct)}`}
