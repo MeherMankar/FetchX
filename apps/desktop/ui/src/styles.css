@@ -51,7 +51,7 @@
   --color-sidebar-active: #1a1e28;
 
   /* Layout */
-  --sidebar-width:  256px;
+  --sidebar-width:  200px;
   --detail-width:   320px;
   --toolbar-height: 64px;
 
@@ -1527,7 +1527,7 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
    ============================================================ */
 
 @media (max-width: 900px) {
-  :root { --sidebar-width: 200px; --detail-width: 280px; }
+  :root { --detail-width: 280px; }
   .nav-item { padding: 0 10px; }
   .search-input { width: 140px; }
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; }
