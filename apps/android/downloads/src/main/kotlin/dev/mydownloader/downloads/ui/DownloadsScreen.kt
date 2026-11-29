@@ -283,13 +283,14 @@ fun DownloadsScreen(
                             }
                             Text(
                                 text = "No downloads yet",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
                                 textAlign = TextAlign.Center,
                             )
                             Text(
                                 text = "Start a download from the browser or paste a link.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                                 textAlign = TextAlign.Center,
                             )
                             Button(onClick = onBrowseWeb) {
