@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { getAppInfo } from "./api/app";
-import { cancelPostQueueAction } from "./api/app";
+import { cancelPostQueueAction, getAppInfo, readClipboardText } from "./api/app";
 import {
+  extractDownloadLinks,
   getQueueSnapshot,
   pauseQueueDispatch,
   resumeQueueDispatch,
@@ -37,6 +37,18 @@ import { Toolbar } from "./components/Toolbar";
 import { useDownloads } from "./hooks/useDownloads";
 import { errorMessage } from "./lib/format";
 import { canCancel, canPause, countStatuses, isActive } from "./lib/status";
+
+const DOWNLOAD_INPUT_FILE = /\.(?:torrent|metalink|meta4)$/i;
+
+function isSupportedDownloadInputFile(path: string): boolean {
+  return DOWNLOAD_INPUT_FILE.test(path);
+}
+
+function isDirectDownloadInput(text: string): boolean {
+  const value = text.trim();
+  return /^(?:magnet:\?|ed2k:\/\/|(?:btih:|urn:btih:)?[0-9a-f]{40})/i.test(value)
+    || isSupportedDownloadInputFile(value);
+}
 
 // ---------------------------------------------------------------------------
 // Public types used by sub-components
@@ -209,6 +221,7 @@ export function App() {
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [addDialogUrl, setAddDialogUrl] = useState("");
+  const [pendingDropPaths, setPendingDropPaths] = useState<string[]>([]);
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState>(null);
   const [snapshot, setSnapshot] = useState<QueueSnapshot | null>(null);
@@ -658,19 +671,90 @@ export function App() {
     setShowAddDialog(true);
   }, []);
 
-  const handleAdded = useCallback(() => {
+  const closeAddDialog = useCallback(() => {
+    if (pendingDropPaths.length > 0) {
+      addToast(`${pendingDropPaths.length} dropped file(s) were not added.`, "info");
+    }
+    setPendingDropPaths([]);
     setShowAddDialog(false);
     setAddDialogUrl("");
+  }, [addToast, pendingDropPaths.length]);
+
+  const openAddDialogFromClipboard = useCallback(async (pasteAnyText: boolean) => {
+    let clipboardText: string;
+    try {
+      clipboardText = await readClipboardText();
+    } catch (cause) {
+      addToast(`Could not read clipboard: ${errorMessage(cause)}`, "error");
+      openAddDialog();
+      return;
+    }
+
+    const trimmedText = clipboardText.trim();
+    if (!trimmedText) {
+      openAddDialog();
+      return;
+    }
+
+    if (pasteAnyText || isDirectDownloadInput(trimmedText)) {
+      openAddDialog(clipboardText);
+      return;
+    }
+
+    try {
+      const links = await extractDownloadLinks(clipboardText);
+      openAddDialog(links.length > 0 ? clipboardText : "");
+    } catch (cause) {
+      addToast(`Could not inspect clipboard text: ${errorMessage(cause)}`, "error");
+      openAddDialog();
+    }
+  }, [addToast, openAddDialog]);
+
+  const handleAdded = useCallback(() => {
     void load();
     refreshSnapshot();
-  }, [load, refreshSnapshot]);
+    const [nextPath, ...remainingPaths] = pendingDropPaths;
+    setPendingDropPaths(remainingPaths);
+    setAddDialogUrl(nextPath ?? "");
+    setShowAddDialog(Boolean(nextPath));
+  }, [load, pendingDropPaths, refreshSnapshot]);
+
+  const handleDroppedFiles = useCallback((paths: string[]) => {
+    const supportedPaths = [...new Set(paths.filter(isSupportedDownloadInputFile))];
+    if (supportedPaths.length === 0) return false;
+
+    if (showAddDialog) {
+      const alreadyQueued = new Set([addDialogUrl, ...pendingDropPaths].filter(Boolean));
+      const newlyQueuedPaths = supportedPaths.filter((path) => !alreadyQueued.has(path));
+      if (newlyQueuedPaths.length > 0) {
+        setPendingDropPaths([...pendingDropPaths, ...newlyQueuedPaths]);
+        addToast("Dropped files will open after the current download is added.", "info");
+      }
+      return true;
+    }
+
+    const [firstPath, ...remainingPaths] = supportedPaths;
+    setPendingDropPaths(remainingPaths);
+    openAddDialog(firstPath);
+    if (remainingPaths.length > 0) {
+      addToast(
+        `Opening ${firstPath.split(/[\\/]/).pop()}; ${remainingPaths.length} more dropped file(s) are queued.`,
+        "info",
+      );
+    }
+    return true;
+  }, [addDialogUrl, addToast, openAddDialog, pendingDropPaths, showAddDialog]);
 
   // -------------------------------------------------------------------------
-  // Drag-and-drop URL adding
+  // Drag-and-drop URL and descriptor-file adding
   // -------------------------------------------------------------------------
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
-    if (e.dataTransfer.types.includes("text/uri-list") || e.dataTransfer.types.includes("text/plain")) {
+    if (
+      e.dataTransfer.types.includes("text/uri-list")
+      || e.dataTransfer.types.includes("text/plain")
+      || e.dataTransfer.types.includes("Files")
+    ) {
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
       setIsDragging(true);
@@ -688,20 +772,20 @@ export function App() {
     e.preventDefault();
     setIsDragging(false);
 
-    // Dropped files: open the add dialog for .metalink / .meta4 manifests.
-    // OS file drops are delivered via Tauri's onDragDropEvent below (the webview
-    // does not populate dataTransfer.files for them); this covers any
-    // webview-provided file drops.
+    // Tauri's native drop event is preferred because it supplies absolute paths.
+    // OS file drops are delivered via onDragDropEvent below; this also covers
+    // webview-provided drops that expose a local path.
     const droppedFiles = e.dataTransfer.files;
     if (droppedFiles && droppedFiles.length > 0) {
-      for (let i = 0; i < droppedFiles.length; i += 1) {
-        const file = droppedFiles.item(i);
-        if (file && /\.(metalink|meta4)$/i.test(file.name)) {
-          const path = (file as File & { path?: string }).path ?? file.name;
-          openAddDialog(path);
-          return;
+      const paths = Array.from(droppedFiles)
+        .map((file) => (file as File & { path?: string }).path)
+        .filter((path): path is string => Boolean(path));
+      if (paths.length > 0) {
+        if (!handleDroppedFiles(paths)) {
+          addToast("Drop a .torrent, .metalink, or .meta4 file to add it.", "info");
         }
       }
+      return;
     }
 
     // Extract the first valid HTTP/HTTPS URL from the drop data.
@@ -721,7 +805,7 @@ export function App() {
     if (firstUrl) {
       openAddDialog(firstUrl);
     }
-  }, [openAddDialog]);
+  }, [addToast, handleDroppedFiles, openAddDialog]);
 
   // -------------------------------------------------------------------------
   // OS file drag-and-drop (Tauri)
@@ -735,16 +819,13 @@ export function App() {
       .onDragDropEvent((dragEvent) => {
         const payload = dragEvent.payload;
         if (payload.type === "enter") {
-          if (payload.paths.some((path) => /\.(metalink|meta4)$/i.test(path))) {
+          if (payload.paths.some(isSupportedDownloadInputFile)) {
             setIsDragging(true);
           }
         } else if (payload.type === "drop") {
           setIsDragging(false);
-          const metalink = payload.paths.find((path) =>
-            /\.(metalink|meta4)$/i.test(path),
-          );
-          if (metalink) {
-            openAddDialog(metalink);
+          if (!handleDroppedFiles(payload.paths) && payload.paths.length > 0) {
+            addToast("Drop a .torrent, .metalink, or .meta4 file to add it.", "info");
           }
         } else if (payload.type === "leave") {
           setIsDragging(false);
@@ -756,7 +837,7 @@ export function App() {
     return () => {
       unlisten?.();
     };
-  }, [openAddDialog]);
+  }, [addToast, handleDroppedFiles]);
 
   // -------------------------------------------------------------------------
   // Keyboard shortcuts
@@ -777,6 +858,21 @@ export function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't fire shortcuts while the user is typing.
       if (isEditable(e.target)) return;
+      if (e.repeat) return;
+
+      if (
+        (e.ctrlKey || e.metaKey)
+        && !e.altKey
+        && e.key.toLowerCase() === "v"
+        && !showAddDialog
+        && !confirm
+      ) {
+        e.preventDefault();
+        void openAddDialogFromClipboard(true);
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       switch (e.key) {
         case "n":
@@ -790,7 +886,7 @@ export function App() {
         case "A":
           if (!showAddDialog && !confirm) {
             e.preventDefault();
-            openAddDialog();
+            void openAddDialogFromClipboard(false);
           }
           break;
 
@@ -798,7 +894,7 @@ export function App() {
           if (confirm) {
             setConfirm(null);
           } else if (showAddDialog) {
-            setShowAddDialog(false);
+            closeAddDialog();
           } else if (selectedId) {
             setSelectedId(null);
           } else if (checkedIds.size > 0) {
@@ -845,7 +941,7 @@ export function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
     showAddDialog, confirm, selectedId, checkedIds, sorted,
-    openAddDialog, handleDelete,
+    openAddDialogFromClipboard, closeAddDialog, handleDelete,
   ]);
 
   // -------------------------------------------------------------------------
@@ -983,7 +1079,7 @@ export function App() {
           >
             {isDragging && (
               <div className="drag-overlay" aria-hidden="true">
-                Drop URL to add download
+                Drop a link, .torrent, .metalink, or .meta4 file
               </div>
             )}
 
@@ -1107,6 +1203,7 @@ export function App() {
           {checkedIds.size === 0 && (
             <span className="footer-hint">
               · <kbd>A</kbd> to add · <kbd>/</kbd> to search · <kbd>↑</kbd><kbd>↓</kbd> to navigate
+              {" "}· <kbd>Ctrl</kbd>+<kbd>V</kbd> to paste
             </span>
           )}
         </footer>
@@ -1114,9 +1211,10 @@ export function App() {
 
       {showAddDialog && (
         <AddDialog
+          key={addDialogUrl}
           initialUrl={addDialogUrl}
           onAdded={handleAdded}
-          onClose={() => { setShowAddDialog(false); setAddDialogUrl(""); }}
+          onClose={closeAddDialog}
         />
       )}
 

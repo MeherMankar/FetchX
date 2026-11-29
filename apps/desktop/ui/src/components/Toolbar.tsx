@@ -244,7 +244,7 @@ export function Toolbar({
         <button
           className="toolbar-command toolbar-command--primary"
           type="button"
-          title="New download"
+          title="New download (A); Ctrl+V to paste from the clipboard"
           onClick={onAddClick}
         >
           <svg className="toolbar-command-icon" viewBox="0 0 16 16" aria-hidden="true">

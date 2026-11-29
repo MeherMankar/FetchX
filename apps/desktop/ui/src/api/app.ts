@@ -6,6 +6,10 @@ export function getAppInfo(): Promise<AppInfo> {
   return invoke<AppInfo>("get_app_info");
 }
 
+export function readClipboardText(): Promise<string> {
+  return invoke<string>("read_clipboard_text");
+}
+
 export function checkForUpdate(): Promise<UpdateCheckResult> {
   return invoke<UpdateCheckResult>("check_for_update");
 }

@@ -9,7 +9,7 @@ use tracing_subscriber::EnvFilter;
 static NOTIFICATION_ID_COUNTER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
 
 use crate::browser_ipc::BrowserIpcServer;
-use crate::clipboard_monitor::spawn_clipboard_monitor;
+use crate::clipboard_monitor::{self, spawn_clipboard_monitor};
 use crate::commands::{self, AppState, PostQueueActionState};
 use crate::engine_commands;
 use crate::events::DownloadUpdatedEvent;
@@ -1186,6 +1186,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            clipboard_monitor::read_clipboard_text,
             commands::get_app_info,
             commands::list_downloads,
             commands::list_runtime_statuses,

@@ -16,10 +16,33 @@ use crate::commands::AppState;
 use crate::events::CLIPBOARD_URLS_DETECTED;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(1500);
+const MAX_CLIPBOARD_TEXT_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ClipboardUrlsEvent {
     pub urls: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn read_clipboard_text() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut clipboard = arboard::Clipboard::new()
+            .map_err(|error| format!("Could not access the system clipboard: {error}"))?;
+        let text = clipboard
+            .get_text()
+            .map_err(|error| format!("Could not read text from the system clipboard: {error}"))?;
+        validate_clipboard_text(text)
+    })
+    .await
+    .map_err(|error| format!("Clipboard read task failed: {error}"))?
+}
+
+fn validate_clipboard_text(text: String) -> Result<String, String> {
+    if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
+        return Err("Clipboard text exceeds the 64 KiB limit.".to_owned());
+    }
+
+    Ok(text)
 }
 
 /// Spawns the clipboard monitor background task.
@@ -84,4 +107,26 @@ fn extract_http_urls(text: &str) -> Vec<String> {
         .into_iter()
         .take(20)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_CLIPBOARD_TEXT_BYTES, validate_clipboard_text};
+
+    #[test]
+    fn clipboard_text_within_limit_is_preserved() {
+        assert_eq!(
+            validate_clipboard_text("https://example.com/file.zip".to_owned()),
+            Ok("https://example.com/file.zip".to_owned())
+        );
+    }
+
+    #[test]
+    fn oversized_clipboard_text_is_rejected() {
+        let text = "x".repeat(MAX_CLIPBOARD_TEXT_BYTES + 1);
+        assert_eq!(
+            validate_clipboard_text(text),
+            Err("Clipboard text exceeds the 64 KiB limit.".to_owned())
+        );
+    }
 }
