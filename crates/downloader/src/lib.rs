@@ -19,6 +19,7 @@ mod native_oxideav;
 mod native_torrent;
 mod native_video;
 mod native_ytdlp;
+mod origin_cooldown;
 mod retry;
 mod segments;
 mod sftp;
@@ -40,6 +41,7 @@ pub use hls::{
     HlsEngine, HlsEngineConfig, VariantStream as HlsVariantStream, discover_hls_variants,
     is_hls_url,
 };
+pub use origin_cooldown::HttpOriginCooldowns;
 
 #[cfg(feature = "phase30-queue-fault-injection")]
 pub use http::inject_next_write_failure;

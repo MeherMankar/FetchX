@@ -98,6 +98,86 @@ fn estimate_queue_completion(
     Some(remaining_bytes / average_speed_bps)
 }
 
+async fn reconcile_startup_downloads(
+    repository: &CoreRepository,
+    dispatcher: &EngineDispatcher<CoreRepository>,
+    resume_interrupted: bool,
+) -> Result<(), CoreServicesError> {
+    let state_machine = fetchx_core::DownloadStateMachine::new(repository.clone());
+    let items = repository
+        .list()
+        .await
+        .map_err(|error| CoreServicesError::Database(error.to_string()))?;
+    let mut recovered = 0usize;
+    let mut finalized = 0usize;
+    let mut paused = 0usize;
+    for item in &items {
+        if item.source().engine() == EngineKind::Aria2
+            || !matches!(
+                item.status(),
+                DownloadStatus::Preparing
+                    | DownloadStatus::Downloading
+                    | DownloadStatus::MetadataAcquiring
+                    | DownloadStatus::Recovering
+                    | DownloadStatus::Seeding
+            )
+        {
+            continue;
+        }
+
+        match dispatcher.reconcile_startup_publication(item.id()).await {
+            Ok(Some(_)) => {
+                finalized += 1;
+                continue;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                warn!(
+                    download_id = %item.id(),
+                    error = %error,
+                    "startup publication reconciliation did not complete"
+                );
+            }
+        }
+
+        if resume_interrupted {
+            match state_machine.recover_interrupted(item.id()).await {
+                Ok(Some(_)) => recovered += 1,
+                Ok(None) => {}
+                Err(error) => {
+                    warn!(download_id = %item.id(), error = %error, "resume-on-start: could not recover interrupted download");
+                }
+            }
+        } else {
+            state_machine
+                .transition(item.id(), DownloadStatus::Paused)
+                .await
+                .map_err(|error| CoreServicesError::Queue(error.to_string()))?;
+            paused += 1;
+        }
+    }
+
+    if recovered > 0 {
+        info!(
+            count = recovered,
+            "resume-on-start: re-queued interrupted downloads"
+        );
+    }
+    if finalized > 0 {
+        info!(
+            count = finalized,
+            "startup reconciliation: finalized previously published downloads"
+        );
+    }
+    if paused > 0 {
+        info!(
+            count = paused,
+            "resume-on-start: left interrupted downloads paused"
+        );
+    }
+    Ok(())
+}
+
 pub use config::{
     Aria2Config, ConfigError, ConfigService, DirectHttpConfig, EngineConfig, FtpConfig,
     MetalinkConfig, NativeTorrentConfig, SftpConfig, WebhookConfig, YtDlpConfig,
@@ -582,58 +662,13 @@ impl CoreServices {
         )
         .await?;
 
-        // Normalize interrupted downloads before queue construction. The queue also
-        // recovers interrupted work for standalone hosts, so pause here when the
-        // application setting explicitly disables automatic resume.
-        let state_machine = fetchx_core::DownloadStateMachine::new(repository.clone());
-        let items = repository
-            .list()
-            .await
-            .map_err(|error| CoreServicesError::Database(error.to_string()))?;
-        let mut recovered = 0usize;
-        let mut paused = 0usize;
-        for item in &items {
-            if item.source().engine() == EngineKind::Aria2
-                || !matches!(
-                    item.status(),
-                    DownloadStatus::Preparing
-                        | DownloadStatus::Downloading
-                        | DownloadStatus::MetadataAcquiring
-                        | DownloadStatus::Recovering
-                        | DownloadStatus::Seeding
-                )
-            {
-                continue;
-            }
-
-            if engine_config.resume_interrupted_on_start {
-                match state_machine.recover_interrupted(item.id()).await {
-                    Ok(Some(_)) => recovered += 1,
-                    Ok(None) => {}
-                    Err(e) => {
-                        warn!(download_id = %item.id(), error = %e, "resume-on-start: could not recover interrupted download");
-                    }
-                }
-            } else {
-                state_machine
-                    .transition(item.id(), DownloadStatus::Paused)
-                    .await
-                    .map_err(|error| CoreServicesError::Queue(error.to_string()))?;
-                paused += 1;
-            }
-        }
-        if recovered > 0 {
-            info!(
-                count = recovered,
-                "resume-on-start: re-queued interrupted downloads"
-            );
-        }
-        if paused > 0 {
-            info!(
-                count = paused,
-                "resume-on-start: left interrupted downloads paused"
-            );
-        }
+        // Normalize interrupted downloads before queue construction.
+        reconcile_startup_downloads(
+            &repository,
+            &engine_runtime.dispatcher,
+            engine_config.resume_interrupted_on_start,
+        )
+        .await?;
 
         // Queue + Scheduler
 
@@ -2983,8 +3018,10 @@ impl EngineRuntime {
             proxy_url: proxy_url.clone(),
             ..Default::default()
         };
+        let origin_cooldowns = Arc::new(fetchx_downloader::HttpOriginCooldowns::new());
         let direct_http = Arc::new(
             DirectHttpEngine::with_config(repository.clone(), direct_http_config)
+                .map(|engine| engine.with_origin_cooldowns(Arc::clone(&origin_cooldowns)))
                 .map_err(|e| CoreServicesError::Engine(e.to_string()))?,
         );
 
@@ -2994,6 +3031,7 @@ impl EngineRuntime {
         };
         let hls_engine = Arc::new(
             HlsEngine::with_config(repository.clone(), hls_config)
+                .map(|engine| engine.with_origin_cooldowns(Arc::clone(&origin_cooldowns)))
                 .map_err(|e| CoreServicesError::Engine(e.to_string()))?,
         );
 
@@ -3061,6 +3099,7 @@ impl EngineRuntime {
         };
 
         let mut dispatcher = EngineDispatcher::new(repository, direct_http)
+            .with_origin_cooldowns(origin_cooldowns)
             .with_hls(hls_engine)
             .with_ftp(Arc::clone(&ftp_engine))
             .with_sftp(Arc::clone(&sftp_engine))
@@ -3738,6 +3777,56 @@ mod tests {
             })
             .await?;
         Ok(())
+    }
+
+    async fn prepare_startup_finalization_fixture(
+        paths: &CoreServicesConfig,
+    ) -> Result<(DownloadId, PathBuf), Box<dyn std::error::Error + Send + Sync>> {
+        tokio::fs::create_dir_all(&paths.downloads_dir).await?;
+        persist_test_torrent_config(paths, &paths.runtime_dir.join("native-torrent"))
+            .await
+            .map_err(|error| error.to_string())?;
+        let database = Database::connect_path(&paths.database_path).await?;
+        let repository = database.downloads();
+        let id = DownloadId::new();
+        let destination = paths.downloads_dir.join("recovered.bin");
+        let now = Timestamp::now()?;
+        let item = DownloadItem::from_parts(
+            id,
+            DownloadSource::new("https://example.test/recovered.bin", EngineKind::DirectHttp)?,
+            FileName::new("recovered.bin")?,
+            destination.clone(),
+            DownloadStatus::Downloading,
+            DownloadPriority::default(),
+            DownloadProgress::default(),
+            now,
+            now,
+            None,
+        )?;
+        repository.create(&item).await?;
+        let temporary = PathBuf::from(format!("{}.part", destination.display()));
+        let payload = b"staged before crash";
+        tokio::fs::write(&temporary, payload).await?;
+        tokio::fs::hard_link(&temporary, &destination).await?;
+        let identity_path = PathBuf::from(format!("{}.meta", temporary.display()));
+        tokio::fs::write(
+            identity_path,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "url": item.source().url(),
+                "validator": null,
+                "finalizing": true,
+                "total_size": payload.len(),
+                "segment_count": null,
+                "extra_headers": [],
+                "multi_source_sha256": null,
+                "multi_source_urls": [],
+            }))?,
+        )
+        .await?;
+        drop(repository);
+        database.close().await;
+        Ok((id, destination))
     }
 
     #[tokio::test]
@@ -6483,6 +6572,40 @@ mod tests {
             .ok_or("persisted download missing after restart")?;
         assert_eq!(recovered.status(), DownloadStatus::Paused);
         restarted.shutdown().await?;
+        Ok(())
+    }
+
+    #[test]
+    fn startup_reconciles_finalized_http_output_before_queue_recovery()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(8 * 1024 * 1024)
+            .enable_all()
+            .build()?
+            .block_on(async {
+                tokio::spawn(startup_reconciliation_fixture_test()).await??;
+                Ok(())
+            })
+    }
+
+    async fn startup_reconciliation_fixture_test()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let root = tempdir()?;
+        let paths = config(root.path());
+        let (id, destination) = prepare_startup_finalization_fixture(&paths).await?;
+        let temporary = PathBuf::from(format!("{}.part", destination.display()));
+
+        let services = CoreServices::start(paths).await?;
+        let recovered = services
+            .repository
+            .get(id)
+            .await?
+            .ok_or("reconciled HTTP record missing after service startup")?;
+        assert_eq!(recovered.status(), DownloadStatus::Completed);
+        assert_eq!(tokio::fs::read(&destination).await?, b"staged before crash");
+        assert!(!tokio::fs::try_exists(&temporary).await?);
+        services.shutdown().await?;
         Ok(())
     }
 

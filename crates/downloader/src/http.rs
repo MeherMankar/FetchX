@@ -41,6 +41,7 @@ use crate::http_auth::{
     AuthKind, basic_header, digest_header, ntlm_authenticate_header, ntlm_negotiate_header,
     parse_ntlm_challenge, parse_www_authenticate,
 };
+use crate::origin_cooldown::HttpOriginCooldowns;
 use crate::retry::{RetryPolicy, retry_after_delay};
 use crate::segments::{self, Segment, SegmentResult, SegmentState};
 use crate::{BandwidthControl, DownloadEngine, DownloadEngineError};
@@ -228,6 +229,7 @@ pub struct DirectHttpEngine<R> {
     repository: R,
     state_machine: DownloadStateMachine<R>,
     config: HttpEngineConfig,
+    origin_cooldowns: Arc<HttpOriginCooldowns>,
     retry_credentials: Mutex<HashMap<DownloadId, HttpCredentials>>,
 }
 
@@ -274,8 +276,15 @@ where
             repository,
             state_machine,
             config,
+            origin_cooldowns: Arc::new(HttpOriginCooldowns::new()),
             retry_credentials: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Shares HTTP rate-limit cooldowns with other engines in the same service.
+    pub fn with_origin_cooldowns(mut self, cooldowns: Arc<HttpOriginCooldowns>) -> Self {
+        self.origin_cooldowns = cooldowns;
+        self
     }
 
     /// Supplies credentials for one queued HTTP retry. They remain in memory
@@ -754,6 +763,8 @@ where
             }
             let url =
                 parse_http_url_with_private_policy(source, self.allow_loopback_benchmark_target())?;
+            self.wait_for_origin_cooldown(item.id(), &url, control)
+                .await?;
             let source_headers = context_headers_for_source(&extra_headers, &url, &primary_url);
             let response = loop {
                 let probe = self.send_redirect_chain(
@@ -788,6 +799,7 @@ where
             let Some(response) = response else {
                 continue;
             };
+            self.origin_cooldowns.record_response(&url, &response);
 
             if response.status() != StatusCode::PARTIAL_CONTENT
                 || !same_http_target(response.url(), &url)
@@ -1420,6 +1432,51 @@ where
         Ok(Some(completed))
     }
 
+    pub(crate) async fn reconcile_startup_finalization(
+        &self,
+        item: &DownloadItem,
+    ) -> Result<Option<DownloadItem>, DownloadEngineError> {
+        if !matches!(
+            item.status(),
+            DownloadStatus::Preparing | DownloadStatus::Downloading
+        ) {
+            return Ok(None);
+        }
+
+        let temporary = temporary_path(item.destination());
+        let Some(identity) = load_resource_identity(&temporary).await? else {
+            return Ok(None);
+        };
+        if !identity.finalizing {
+            return Ok(None);
+        }
+        let Ok(url) = parse_http_url_with_private_policy(
+            item.source().url(),
+            self.allow_loopback_benchmark_target(),
+        ) else {
+            return Ok(None);
+        };
+        if identity.url != url.as_str() {
+            return Ok(None);
+        }
+        if identity.multi_source_sha256.is_some() {
+            let Some(source_set) = load_http_multi_source_set(item.destination()).await? else {
+                return Ok(None);
+            };
+            if source_set.urls != identity.multi_source_urls
+                || source_set
+                    .urls
+                    .first()
+                    .is_none_or(|url| url != item.source().url())
+            {
+                return Ok(None);
+            }
+        }
+
+        self.recover_finalization(item, &url, &temporary, item.destination())
+            .await
+    }
+
     async fn send_request(
         &self,
         id: DownloadId,
@@ -1432,6 +1489,7 @@ where
         let started_at = Instant::now();
         let mut failed_attempts = 0_u8;
         loop {
+            self.wait_for_origin_cooldown(id, &url, control).await?;
             if *control.cancellation.borrow_and_update() {
                 return Err(DownloadEngineError::Cancelled);
             }
@@ -1466,6 +1524,7 @@ where
                             if RetryPolicy::is_transient_status(response.status().as_u16()) =>
                         {
                             let retry_after = parse_retry_after(&response);
+                            self.origin_cooldowns.record_response(&url, &response);
                             failed_attempts = failed_attempts.saturating_add(1);
                             if let Some(delay) = RetryPolicy::HTTP.delay(
                                 failed_attempts,
@@ -1566,6 +1625,24 @@ where
                 }
             }
         }
+    }
+
+    async fn wait_for_origin_cooldown(
+        &self,
+        id: DownloadId,
+        url: &Url,
+        control: &mut ManagedDownloadControl,
+    ) -> Result<(), DownloadEngineError> {
+        while let Some(delay) = self.origin_cooldowns.remaining(url) {
+            Self::record_retry_diagnostic(
+                id,
+                "origin_cooldown_wait",
+                "HTTP_ORIGIN_RATE_LIMIT",
+                DiagnosticLevel::Warn,
+            );
+            wait_for_retry(delay, control).await?;
+        }
+        Ok(())
     }
 
     fn classify_transient_request(error: &reqwest::Error) -> &'static str {
@@ -1929,6 +2006,7 @@ where
             &stop_receiver,
             &control.bandwidth,
             &downloaded,
+            &self.origin_cooldowns,
             &extra_headers,
         );
         let remaining_segments = segments
@@ -2004,6 +2082,7 @@ where
                             &stop_receiver,
                             &control.bandwidth,
                             &downloaded,
+                            &self.origin_cooldowns,
                             &extra_headers,
                         );
                     }
@@ -2079,6 +2158,7 @@ where
                         &stop_receiver,
                         &control.bandwidth,
                         &downloaded,
+                        &self.origin_cooldowns,
                         &extra_headers,
                     );
                     report_resource_demand(
@@ -2215,6 +2295,7 @@ where
                             &stop_receiver,
                             &control.bandwidth,
                             &downloaded,
+                            &self.origin_cooldowns,
                             &extra_headers,
                         );
                         report_resource_demand(
@@ -2708,6 +2789,7 @@ fn spawn_segment_workers(
     stop: &watch::Receiver<bool>,
     bandwidth: &BandwidthControl,
     downloaded: &Arc<AtomicU64>,
+    origin_cooldowns: &Arc<HttpOriginCooldowns>,
     extra_headers: &[(String, String)],
 ) {
     while tasks.len() < target_concurrency {
@@ -2722,6 +2804,7 @@ fn spawn_segment_workers(
         let mut stop = stop.clone();
         let bandwidth = bandwidth.clone();
         let downloaded = Arc::clone(downloaded);
+        let origin_cooldowns = Arc::clone(origin_cooldowns);
         let segment_headers = context_headers_for_source(extra_headers, &source.url, primary_url);
         tasks.spawn(async move {
             let result = segments::download_segment(
@@ -2735,6 +2818,7 @@ fn spawn_segment_workers(
                 &bandwidth,
                 &downloaded,
                 &segment_headers,
+                origin_cooldowns,
             )
             .await;
             (index, source_index, segment, result)
@@ -3928,10 +4012,17 @@ async fn remove_expected_sha256(destination: &Path) {
 #[cfg(test)]
 mod tests {
     use super::{
-        context_headers_for_source, is_blocked_target, redirect_target_is_safe,
-        remove_published_temporary, resource_identity_path, validate_http_source_url,
+        DirectHttpEngine, ResourceIdentity, context_headers_for_source, is_blocked_target,
+        redirect_target_is_safe, remove_published_temporary, resource_identity_path,
+        save_resource_identity, temporary_path, validate_http_source_url,
     };
+    use fetchx_core::DownloadStateMachine;
+    use fetchx_models::{
+        DownloadId, DownloadItem, DownloadSource, EngineKind, FileName, Timestamp,
+    };
+    use fetchx_storage::{Database, DownloadRepository};
     use reqwest::Url;
+    use std::{error::Error, path::Path};
 
     #[tokio::test]
     async fn published_download_cleanup_removes_resume_metadata() {
@@ -3970,6 +4061,122 @@ mod tests {
         tokio::fs::remove_dir(&directory)
             .await
             .expect("remove isolated test directory");
+    }
+
+    async fn create_interrupted_http_item(
+        database: &Database,
+        destination: &Path,
+    ) -> Result<DownloadItem, Box<dyn Error>> {
+        let item = DownloadItem::new(
+            DownloadId::new(),
+            DownloadSource::new("https://example.test/file.bin", EngineKind::DirectHttp)?,
+            FileName::new("file.bin")?,
+            destination.to_path_buf(),
+            Timestamp::now()?,
+        );
+        let repository = database.downloads();
+        repository.create(&item).await?;
+        let state_machine = DownloadStateMachine::new(repository);
+        state_machine
+            .transition(item.id(), fetchx_models::DownloadStatus::Preparing)
+            .await?;
+        let interrupted = state_machine
+            .transition(item.id(), fetchx_models::DownloadStatus::Downloading)
+            .await?;
+        Ok(interrupted)
+    }
+
+    #[tokio::test]
+    async fn startup_reconciliation_completes_verified_http_publication()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let destination = directory.path().join("file.bin");
+        let database = Database::connect("sqlite::memory:").await?;
+        let item = create_interrupted_http_item(&database, &destination).await?;
+        let temporary = temporary_path(&destination);
+        let payload = b"finalized-before-crash";
+        tokio::fs::write(&temporary, payload).await?;
+        tokio::fs::hard_link(&temporary, &destination).await?;
+        save_resource_identity(
+            &temporary,
+            &ResourceIdentity {
+                version: 1,
+                url: item.source().url().to_owned(),
+                validator: None,
+                finalizing: true,
+                total_size: Some(payload.len() as u64),
+                segment_count: None,
+                extra_headers: Vec::new(),
+                multi_source_sha256: None,
+                multi_source_urls: Vec::new(),
+            },
+        )
+        .await?;
+        let engine = DirectHttpEngine::new(database.downloads())?;
+
+        let completed = engine
+            .reconcile_startup_finalization(&item)
+            .await?
+            .ok_or("startup did not reconcile the published HTTP output")?;
+        let persisted = database
+            .downloads()
+            .get(item.id())
+            .await?
+            .ok_or("reconciled HTTP download was not persisted")?;
+
+        assert_eq!(completed.status(), fetchx_models::DownloadStatus::Completed);
+        assert_eq!(persisted.status(), fetchx_models::DownloadStatus::Completed);
+        assert_eq!(tokio::fs::read(&destination).await?, payload);
+        assert!(!tokio::fs::try_exists(&temporary).await?);
+        assert!(!tokio::fs::try_exists(resource_identity_path(&temporary)).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_reconciliation_preserves_mismatched_http_destination()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let destination = directory.path().join("file.bin");
+        let database = Database::connect("sqlite::memory:").await?;
+        let item = create_interrupted_http_item(&database, &destination).await?;
+        let temporary = temporary_path(&destination);
+        tokio::fs::write(&temporary, b"finalized-data").await?;
+        tokio::fs::write(&destination, b"corrupted-data").await?;
+        save_resource_identity(
+            &temporary,
+            &ResourceIdentity {
+                version: 1,
+                url: item.source().url().to_owned(),
+                validator: None,
+                finalizing: true,
+                total_size: Some(14),
+                segment_count: None,
+                extra_headers: Vec::new(),
+                multi_source_sha256: None,
+                multi_source_urls: Vec::new(),
+            },
+        )
+        .await?;
+        let engine = DirectHttpEngine::new(database.downloads())?;
+
+        assert!(
+            engine
+                .reconcile_startup_finalization(&item)
+                .await?
+                .is_none()
+        );
+        let persisted = database
+            .downloads()
+            .get(item.id())
+            .await?
+            .ok_or("unreconciled HTTP download disappeared")?;
+        assert_eq!(
+            persisted.status(),
+            fetchx_models::DownloadStatus::Downloading
+        );
+        assert_eq!(tokio::fs::read(&destination).await?, b"corrupted-data");
+        assert_eq!(tokio::fs::read(&temporary).await?, b"finalized-data");
+        Ok(())
     }
 
     #[test]

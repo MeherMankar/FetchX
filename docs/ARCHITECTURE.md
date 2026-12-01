@@ -123,6 +123,13 @@ actor-serialized: active work receives cooperative cancellation and its worker i
 before the persisted record and in-memory entry are removed. Removing a record preserves
 destination files, partial downloads, and segment artifacts.
 
+Before CoreServices re-queues interrupted downloads at startup, the dispatcher
+reconciles DirectHTTP finalization sidecars and HLS assembled outputs. DirectHTTP
+requires matching source identity and expected size before recovery; if the destination
+already exists, it must be byte-identical to the staged file, and configured
+cross-source hashes are verified. HLS requires the published destination to match its
+assembled workspace file. Unreferenced temporary files are not scanned or removed.
+
 `EngineDispatcher` can be supplied to the queue as its managed engine. It reads each
 persisted item's `EngineKind` and forwards the existing control channels to the selected
 backend. The queue and Scheduler remain unaware of backend-specific RPC methods.
@@ -189,10 +196,11 @@ modifying the partial. Interrupted response bodies are automatically retried whe
 saved partial can be resumed safely.
 The sidecar also records finalization state and expected size so a later invocation can
 recover a complete temporary file after a crash during publication. On service startup,
-interrupted non-Aria2 downloads are re-queued by default; when automatic resume is
-disabled, they are left Paused. Partial-file identity and validator checks are
-engine-owned and run when a download is dispatched; there is no separate startup scan
-for orphaned partial files. Parent directories are not created automatically.
+verified DirectHTTP/HLS publications are reconciled before interrupted non-Aria2
+downloads are re-queued; when automatic resume is disabled, unfinished downloads are
+left Paused. Partial-file identity and validator checks remain engine-owned and run
+when a download is dispatched; there is no scan for unreferenced partial files. Parent
+directories are not created automatically.
 
 For a fresh download, if the initial response advertises `Accept-Ranges: bytes`, has a
 known size at least `minimum_segmented_file_size` (4 MiB by default), and is not
@@ -241,15 +249,20 @@ The measurement window must be at least 10 ms; zero-byte windows are ignored.
 
 Resume and segment reuse cannot prove representation identity if a server reuses a
 validator, or if it changes content without a validator while keeping the same URL and
-size. Startup-wide reconciliation is not implemented. Transient connection errors,
-interrupted response bodies, and HTTP 408, 425, 429, and 5xx responses are retried
-within a four-attempt, 30-second budget; a valid `Retry-After` value is honored when it
-fits that budget. Adaptive
-concurrency cannot overcome server-side or network bandwidth limits, and the engine
-does not attempt to bypass server throttling or access controls. Downloads remain
-single-source, with no dynamic segment sizing. Filesystem publication and database
-completion are separate operations, so a crash between them can leave a published file
-whose persisted state is not yet `Completed`.
+size. Startup reconciliation is limited to interrupted DirectHTTP/HLS publication
+recovery; it does not inspect every partial file or discover orphaned artifacts.
+Transient connection errors, interrupted response bodies, and HTTP 408, 425, 429, and
+5xx responses are retried within a four-attempt, 30-second budget; a valid
+`Retry-After` value is honored when it fits that budget. A shared in-memory origin
+cooldown coordinates DirectHTTP, HLS, and engine-selection probes in CoreServices:
+HTTP 429 and 503 responses pause new requests to the same scheme/host/port, using
+`Retry-After` when valid, a one-second fallback otherwise, and a ten-minute maximum.
+Cooldown waits observe cancellation and pause. Adaptive concurrency cannot overcome
+server-side or network bandwidth limits, and the engine does not attempt to bypass
+server throttling or access controls. Downloads remain single-source, with no dynamic
+segment sizing. Filesystem publication and database completion are separate operations;
+startup reconciliation resolves the DirectHTTP/HLS publication gap only when their
+existing identity artifacts prove the output is valid.
 
 The `Aria2Engine` can use either a caller-managed loopback RPC client or a private
 `Aria2Supervisor`. The supervised setup validates an explicitly configured executable,

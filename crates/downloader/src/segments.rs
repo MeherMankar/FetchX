@@ -1,6 +1,9 @@
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -18,6 +21,7 @@ use tokio::{
 use crate::{
     BandwidthControl, DownloadEngineError,
     http::response_validator,
+    origin_cooldown::HttpOriginCooldowns,
     retry::{RetryPolicy, retry_after_delay},
 };
 
@@ -153,6 +157,7 @@ pub(super) async fn download_segment(
     bandwidth: &BandwidthControl,
     global_downloaded: &AtomicU64,
     extra_headers: &[(String, String)],
+    origin_cooldowns: Arc<HttpOriginCooldowns>,
 ) -> Result<SegmentResult, DownloadEngineError> {
     if segment.state == SegmentState::Complete {
         return Ok(SegmentResult::Complete);
@@ -208,6 +213,12 @@ pub(super) async fn download_segment(
     };
 
     while segment.current < segment.expected_length {
+        while let Some(delay) = origin_cooldowns.remaining(requested_url) {
+            if !wait_before_retry(delay, cancellation, stop).await? {
+                file.sync_all().await.map_err(DownloadEngineError::Io)?;
+                return Ok(SegmentResult::Cancelled);
+            }
+        }
         if is_cancelled(cancellation) || is_cancelled(stop) {
             file.sync_all().await.map_err(DownloadEngineError::Io)?;
             return Ok(SegmentResult::Cancelled);
@@ -270,6 +281,7 @@ pub(super) async fn download_segment(
             },
         };
 
+        origin_cooldowns.record_response(requested_url, &response);
         if response.status() == StatusCode::OK {
             return Ok(SegmentResult::Fallback);
         }

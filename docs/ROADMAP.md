@@ -1951,6 +1951,12 @@ real OS permission/disk-full behavior, and queue cleanup after an actual
 filesystem write failure remain unvalidated. See
 [`PHASE30_RELIABILITY_REPORT.md`](./PHASE30_RELIABILITY_REPORT.md).
 
+Current implementation also coordinates bounded HTTP 429/503 cooldowns by
+origin across DirectHTTP, HLS, and engine selection, and reconciles verified
+DirectHTTP/HLS publication artifacts before CoreServices queue recovery. These
+improve recovery and rate-limit behavior but do not change the deferred
+Windows/Android runtime-validation status or complete Phase 30.
+
 The Android browser verification follow-up is deferred until a safe,
 adequately resourced target is available. Remaining checks are current-HEAD
 test execution; Compose tab-grid runtime testing; GeckoView title/location

@@ -8,8 +8,8 @@ use tokio::sync::watch;
 
 use crate::{
     DirectHttpEngine, DownloadEngine, DownloadEngineError, Ed2kEngine, FtpEngine, HlsEngine,
-    ManagedDownloadControl, ManagedDownloadEngine, MetalinkEngine, NativeTorrentEngine, SftpEngine,
-    YtDlpEngine, YtDlpFormat, is_hls_url,
+    HttpOriginCooldowns, ManagedDownloadControl, ManagedDownloadEngine, MetalinkEngine,
+    NativeTorrentEngine, SftpEngine, YtDlpEngine, YtDlpFormat, is_hls_url,
 };
 
 /// Routes work to the selected backend without moving engine selection into the queue.
@@ -24,6 +24,7 @@ pub struct EngineDispatcher<R> {
     metalink: Option<Arc<MetalinkEngine<R>>>,
     ed2k: Option<Arc<Ed2kEngine<R>>>,
     probe_client: Client,
+    origin_cooldowns: Arc<HttpOriginCooldowns>,
 }
 
 impl<R> EngineDispatcher<R>
@@ -45,7 +46,13 @@ where
                 .timeout(Duration::from_secs(5))
                 .build()
                 .expect("default HLS probe client configuration is valid"),
+            origin_cooldowns: Arc::new(HttpOriginCooldowns::new()),
         }
+    }
+
+    pub fn with_origin_cooldowns(mut self, cooldowns: Arc<HttpOriginCooldowns>) -> Self {
+        self.origin_cooldowns = cooldowns;
+        self
     }
 
     pub fn provide_http_credentials_for_retry(
@@ -78,6 +85,37 @@ where
             .as_ref()
             .ok_or(DownloadEngineError::EngineNotAvailable)?;
         engine.discover_formats(url).await.map_err(Into::into)
+    }
+
+    pub async fn reconcile_startup_publication(
+        &self,
+        id: DownloadId,
+    ) -> Result<Option<DownloadItem>, DownloadEngineError> {
+        let item = self
+            .repository
+            .get(id)
+            .await?
+            .ok_or(DownloadEngineError::NotFound(id))?;
+        match item.source().engine() {
+            EngineKind::DirectHttp => {
+                if let Some(completed) = self
+                    .direct_http
+                    .reconcile_startup_finalization(&item)
+                    .await?
+                {
+                    return Ok(Some(completed));
+                }
+                match &self.hls {
+                    Some(engine) => engine.reconcile_startup_publication(&item).await,
+                    None => Ok(None),
+                }
+            }
+            EngineKind::Hls => match &self.hls {
+                Some(engine) => engine.reconcile_startup_publication(&item).await,
+                None => Ok(None),
+            },
+            _ => Ok(None),
+        }
     }
 
     pub fn with_hls(mut self, engine: Arc<HlsEngine<R>>) -> Self {
@@ -118,7 +156,12 @@ where
             .ok_or(DownloadEngineError::NotFound(id))
     }
 
-    async fn selected_engine_for(&self, id: DownloadId) -> Result<EngineKind, DownloadEngineError> {
+    async fn selected_engine_for(
+        &self,
+        id: DownloadId,
+        cancellation: &mut watch::Receiver<bool>,
+        mut pause: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<EngineKind, DownloadEngineError> {
         let item = self
             .repository
             .get(id)
@@ -140,15 +183,51 @@ where
         let Ok(url) = Url::parse(source.url()) else {
             return Ok(EngineKind::DirectHttp);
         };
-        let response = self.probe_client.head(url).send().await;
-        if response.is_ok_and(|response| {
+        while let Some(delay) = self.origin_cooldowns.remaining(&url) {
+            if *cancellation.borrow() {
+                return Err(DownloadEngineError::Cancelled);
+            }
+            if pause.as_deref().is_some_and(|receiver| *receiver.borrow()) {
+                return Err(DownloadEngineError::Paused);
+            }
+            let sleep = tokio::time::sleep(delay);
+            tokio::pin!(sleep);
+            if let Some(pause) = pause.as_deref_mut() {
+                tokio::select! {
+                    _ = &mut sleep => {}
+                    changed = cancellation.changed() => {
+                        if changed.is_err() || *cancellation.borrow() {
+                            return Err(DownloadEngineError::Cancelled);
+                        }
+                    }
+                    changed = pause.changed() => {
+                        if changed.is_err() || *pause.borrow() {
+                            return Err(DownloadEngineError::Paused);
+                        }
+                    }
+                }
+            } else {
+                tokio::select! {
+                    _ = &mut sleep => {}
+                    changed = cancellation.changed() => {
+                        if changed.is_err() || *cancellation.borrow() {
+                            return Err(DownloadEngineError::Cancelled);
+                        }
+                    }
+                }
+            }
+        }
+        let response = self.probe_client.head(url.clone()).send().await;
+        let is_hls = response.is_ok_and(|response| {
+            self.origin_cooldowns.record_response(&url, &response);
             response.status().is_success()
                 && response
                     .headers()
                     .get(CONTENT_TYPE)
                     .and_then(|value| value.to_str().ok())
                     .is_some_and(is_hls_content_type)
-        }) {
+        });
+        if is_hls {
             Ok(EngineKind::Hls)
         } else {
             Ok(EngineKind::DirectHttp)
@@ -184,9 +263,12 @@ where
     async fn download(
         &self,
         id: DownloadId,
-        cancellation: watch::Receiver<bool>,
+        mut cancellation: watch::Receiver<bool>,
     ) -> Result<DownloadItem, DownloadEngineError> {
-        match self.selected_engine_for(id).await? {
+        match self
+            .selected_engine_for(id, &mut cancellation, None)
+            .await?
+        {
             EngineKind::DirectHttp => Box::pin(self.direct_http.download(id, cancellation)).await,
             EngineKind::Aria2 => Err(DownloadEngineError::LegacyAria2Unavailable),
             EngineKind::YtDlp => match &self.yt_dlp {
@@ -228,9 +310,12 @@ where
     async fn download_managed(
         &self,
         id: DownloadId,
-        control: ManagedDownloadControl,
+        mut control: ManagedDownloadControl,
     ) -> Result<DownloadItem, DownloadEngineError> {
-        match self.selected_engine_for(id).await? {
+        match self
+            .selected_engine_for(id, &mut control.cancellation, Some(&mut control.pause))
+            .await?
+        {
             EngineKind::DirectHttp => {
                 Box::pin(self.direct_http.download_managed(id, control)).await
             }

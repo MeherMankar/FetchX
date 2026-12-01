@@ -41,6 +41,7 @@ use tracing::{info, warn};
 use crate::{
     BandwidthControl, DownloadEngine, DownloadEngineError, ManagedDownloadControl,
     ManagedDownloadEngine,
+    origin_cooldown::HttpOriginCooldowns,
     retry::{RetryPolicy, retry_after_delay},
 };
 
@@ -123,6 +124,13 @@ struct SegmentAttemptError {
     retry_after: Option<Duration>,
 }
 
+#[derive(Clone)]
+struct HlsSegmentRuntime {
+    downloaded_bytes: Arc<AtomicU64>,
+    bandwidth: BandwidthControl,
+    origin_cooldowns: Arc<HttpOriginCooldowns>,
+}
+
 /// Outcome of parsing an `.m3u8` file.
 /// Parsed media playlist metadata including live-stream detection.
 struct MediaPlaylistInfo {
@@ -162,6 +170,7 @@ pub struct HlsEngine<R> {
     state_machine: DownloadStateMachine<R>,
     client: Client,
     config: HlsEngineConfig,
+    origin_cooldowns: Arc<HttpOriginCooldowns>,
 }
 
 impl<R> HlsEngine<R>
@@ -195,7 +204,14 @@ where
             repository,
             client,
             config,
+            origin_cooldowns: Arc::new(HttpOriginCooldowns::new()),
         })
+    }
+
+    /// Shares HTTP rate-limit cooldowns with other engines in the same service.
+    pub fn with_origin_cooldowns(mut self, cooldowns: Arc<HttpOriginCooldowns>) -> Self {
+        self.origin_cooldowns = cooldowns;
+        self
     }
 
     // ── Entry point ────────────────────────────────────────────────────────────
@@ -263,6 +279,40 @@ where
                 Err(error)
             }
         }
+    }
+
+    pub(crate) async fn reconcile_startup_publication(
+        &self,
+        item: &DownloadItem,
+    ) -> Result<Option<DownloadItem>, DownloadEngineError> {
+        if !matches!(
+            item.status(),
+            DownloadStatus::Preparing | DownloadStatus::Downloading
+        ) {
+            return Ok(None);
+        }
+
+        let workspace = hls_workspace_path(item.destination(), item.id());
+        let assembled = workspace.join("assembled.ts");
+        if !files_equal(item.destination(), &assembled).await? {
+            return Ok(None);
+        }
+        if item.status() == DownloadStatus::Preparing {
+            self.state_machine
+                .transition(item.id(), DownloadStatus::Downloading)
+                .await?;
+        }
+        let completed = self
+            .state_machine
+            .transition(item.id(), DownloadStatus::Completed)
+            .await?;
+        if fs::remove_dir_all(&workspace).await.is_err() {
+            warn!(
+                download_id = %item.id(),
+                "HLS recovered workspace cleanup failed"
+            );
+        }
+        Ok(Some(completed))
     }
 
     // ── Main job logic ──────────────────────────────────────────────────────
@@ -402,7 +452,7 @@ where
             if *control.cancellation.borrow_and_update() {
                 return Err(DownloadEngineError::Cancelled);
             }
-            let body = self.fetch_manifest(&current_url).await?;
+            let body = self.fetch_manifest(&current_url, control).await?;
             let text = String::from_utf8(body).map_err(|_| DownloadEngineError::InvalidUrl)?;
             match parse_playlist(&text, &current_url)? {
                 PlaylistKind::Media(info) => return Ok(info),
@@ -419,13 +469,19 @@ where
         Err(DownloadEngineError::InvalidUrl)
     }
 
-    async fn fetch_manifest(&self, url: &Url) -> Result<Vec<u8>, DownloadEngineError> {
+    async fn fetch_manifest(
+        &self,
+        url: &Url,
+        control: &mut ManagedDownloadControl,
+    ) -> Result<Vec<u8>, DownloadEngineError> {
+        self.wait_for_origin_cooldown(url, control).await?;
         let response = self
             .client
             .get(url.clone())
             .send()
             .await
             .map_err(DownloadEngineError::Request)?;
+        self.origin_cooldowns.record_response(url, &response);
         if !response.status().is_success() {
             return Err(DownloadEngineError::HttpStatus(response.status().as_u16()));
         }
@@ -437,6 +493,39 @@ where
             return Err(DownloadEngineError::InvalidUrl);
         }
         Ok(bytes.to_vec())
+    }
+
+    async fn wait_for_origin_cooldown(
+        &self,
+        url: &Url,
+        control: &mut ManagedDownloadControl,
+    ) -> Result<(), DownloadEngineError> {
+        loop {
+            if *control.cancellation.borrow_and_update() {
+                return Err(DownloadEngineError::Cancelled);
+            }
+            if *control.pause.borrow_and_update() {
+                return Err(DownloadEngineError::Paused);
+            }
+            let Some(delay) = self.origin_cooldowns.remaining(url) else {
+                return Ok(());
+            };
+            let sleep = sleep(delay);
+            tokio::pin!(sleep);
+            tokio::select! {
+                _ = &mut sleep => {}
+                changed = control.cancellation.changed() => {
+                    if changed.is_err() || *control.cancellation.borrow_and_update() {
+                        return Err(DownloadEngineError::Cancelled);
+                    }
+                }
+                changed = control.pause.changed() => {
+                    if changed.is_err() || *control.pause.borrow_and_update() {
+                        return Err(DownloadEngineError::Paused);
+                    }
+                }
+            }
+        }
     }
 
     // ── Parallel segment downloader ───────────────────────────────────────────
@@ -503,14 +592,16 @@ where
                 let segment = segments[index].clone();
                 let path = segment_path(workspace, index);
                 let client = self.client.clone();
-                let downloaded = Arc::clone(&downloaded_bytes);
                 let cancel = cancel_tx.subscribe();
-                let bandwidth = control.bandwidth.clone();
+                let runtime = HlsSegmentRuntime {
+                    downloaded_bytes: Arc::clone(&downloaded_bytes),
+                    bandwidth: control.bandwidth.clone(),
+                    origin_cooldowns: Arc::clone(&self.origin_cooldowns),
+                };
                 join_set.spawn(async move {
-                    let size = download_one_segment(
-                        &client, &segment, &path, index, cancel, downloaded, bandwidth,
-                    )
-                    .await?;
+                    let size =
+                        download_one_segment(&client, &segment, &path, index, cancel, runtime)
+                            .await?;
                     Ok((index, size))
                 });
             }
@@ -750,8 +841,7 @@ async fn download_one_segment(
     path: &Path,
     segment_index: usize,
     mut cancel: watch::Receiver<bool>,
-    downloaded_bytes: Arc<AtomicU64>,
-    bandwidth: BandwidthControl,
+    runtime: HlsSegmentRuntime,
 ) -> Result<u64, DownloadEngineError> {
     let url = Url::parse(&seg.uri).map_err(|_| DownloadEngineError::InvalidUrl)?;
 
@@ -762,28 +852,21 @@ async fn download_one_segment(
         if *cancel.borrow() {
             return Err(DownloadEngineError::Cancelled);
         }
+        wait_for_origin_cooldown(&runtime.origin_cooldowns, &url, &mut cancel).await?;
 
         attempts = attempts.saturating_add(1);
-        match try_download_segment(
-            client,
-            &url,
-            path,
-            segment_index,
-            &mut cancel,
-            &downloaded_bytes,
-            &bandwidth,
-        )
-        .await
-        {
+        match try_download_segment(client, &url, path, segment_index, &mut cancel, &runtime).await {
             Ok(_size) => {
                 // Decrypt AES-128 segments; leave DRM segments as-is (encrypted download).
                 match &seg.key {
                     Some(HlsKey::Aes128 { .. }) => {
                         decrypt_segment_aes128(
                             client,
+                            &runtime.origin_cooldowns,
                             seg.key.as_ref().unwrap(),
                             path,
                             seg.sequence,
+                            &mut cancel,
                         )
                         .await?;
                     }
@@ -833,6 +916,31 @@ fn is_retryable_segment_error(error: &DownloadEngineError) -> bool {
     }
 }
 
+async fn wait_for_origin_cooldown(
+    cooldowns: &HttpOriginCooldowns,
+    url: &Url,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<(), DownloadEngineError> {
+    loop {
+        if *cancel.borrow() {
+            return Err(DownloadEngineError::Cancelled);
+        }
+        let Some(delay) = cooldowns.remaining(url) else {
+            return Ok(());
+        };
+        let sleep = sleep(delay);
+        tokio::pin!(sleep);
+        tokio::select! {
+            _ = &mut sleep => {}
+            changed = cancel.changed() => {
+                if changed.is_err() || *cancel.borrow() {
+                    return Err(DownloadEngineError::Cancelled);
+                }
+            }
+        }
+    }
+}
+
 /// Makes a single attempt to download a segment.
 async fn try_download_segment(
     client: &Client,
@@ -840,8 +948,7 @@ async fn try_download_segment(
     path: &Path,
     _segment_index: usize,
     cancel: &mut watch::Receiver<bool>,
-    downloaded_bytes: &AtomicU64,
-    bandwidth: &BandwidthControl,
+    runtime: &HlsSegmentRuntime,
 ) -> Result<u64, SegmentAttemptError> {
     // Remove stale partial file so we always start fresh per attempt.
     match tokio::fs::remove_file(path).await {
@@ -873,6 +980,7 @@ async fn try_download_segment(
         }
     };
 
+    runtime.origin_cooldowns.record_response(url, &response);
     if !response.status().is_success() {
         let retry_after = response
             .headers()
@@ -947,7 +1055,8 @@ async fn try_download_segment(
             });
         }
 
-        if let Err(error) = bandwidth
+        if let Err(error) = runtime
+            .bandwidth
             .acquire(chunk_len, cancel.clone(), cancel.clone())
             .await
         {
@@ -969,7 +1078,9 @@ async fn try_download_segment(
                 retry_after: None,
             })?;
         written = next_written;
-        downloaded_bytes.fetch_add(chunk_len, Ordering::AcqRel);
+        runtime
+            .downloaded_bytes
+            .fetch_add(chunk_len, Ordering::AcqRel);
     }
 
     if expected_length.is_some_and(|expected| expected != written) {
@@ -1001,20 +1112,27 @@ async fn try_download_segment(
 /// called for plain `AES-128`.
 async fn decrypt_segment_aes128(
     client: &Client,
+    origin_cooldowns: &HttpOriginCooldowns,
     key_info: &HlsKey,
     path: &Path,
     segment_sequence: u64,
+    cancel: &mut watch::Receiver<bool>,
 ) -> Result<(), DownloadEngineError> {
     let (aes_uri, aes_iv) = match key_info {
         HlsKey::Aes128 { uri, iv } => (uri, iv),
     };
     // Fetch the AES key.
     let key_url = Url::parse(aes_uri).map_err(|_| DownloadEngineError::InvalidUrl)?;
+    wait_for_origin_cooldown(origin_cooldowns, &key_url, cancel).await?;
     let mut key_response = client
         .get(key_url)
         .send()
         .await
         .map_err(DownloadEngineError::Request)?;
+    origin_cooldowns.record_response(
+        &Url::parse(aes_uri).map_err(|_| DownloadEngineError::InvalidUrl)?,
+        &key_response,
+    );
     if !key_response.status().is_success() {
         return Err(DownloadEngineError::HttpStatus(
             key_response.status().as_u16(),
@@ -2734,15 +2852,24 @@ seg0.ts
             &directory.destination(),
         )
         .await?;
+        let state_machine = DownloadStateMachine::new(database.downloads());
+        state_machine
+            .transition(item.id(), DownloadStatus::Preparing)
+            .await?;
+        let interrupted = state_machine
+            .transition(item.id(), DownloadStatus::Downloading)
+            .await?;
         let workspace = hls_workspace_path(&directory.destination(), item.id());
         tokio::fs::create_dir_all(&workspace).await?;
         let assembled = workspace.join("assembled.ts");
         tokio::fs::write(&assembled, b"finalized-before-crash").await?;
         tokio::fs::hard_link(&assembled, directory.destination()).await?;
         let engine = create_hls_engine(&database, 1).await?;
-        let (_cancel_tx, cancel_rx) = watch::channel(false);
 
-        let completed = engine.download(item.id(), cancel_rx).await?;
+        let completed = engine
+            .reconcile_startup_publication(&interrupted)
+            .await?
+            .ok_or("startup did not reconcile the published HLS output")?;
         let persisted = database
             .downloads()
             .get(item.id())
