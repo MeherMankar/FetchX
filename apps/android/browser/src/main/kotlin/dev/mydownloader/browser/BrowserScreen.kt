@@ -3853,7 +3853,7 @@ internal fun TabGridSheet(
                                             }
                                         }
                                     }
-                                    )
+                                )
                                 }
                             }
                         }
