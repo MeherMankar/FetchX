@@ -3774,7 +3774,7 @@ internal fun TabGridSheet(
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .weight(1f)
+                                                    .height(140.dp)
                                                     .background(previewSurfaceColor)
                                                     .padding(horizontal = 12.dp),
                                             ) {
@@ -3823,11 +3823,7 @@ internal fun TabGridSheet(
                                                             )
                                                         }
                                                     }
-                                                    },
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(140.dp),
-                                                )
+                                                }
                                             }
 
                                             Row(
