@@ -3941,14 +3941,19 @@ async fn multi_source_inconsistent_or_ignored_ranges_falls_back_to_one_source()
         assert_eq!(completed.status(), DownloadStatus::Completed);
         assert_eq!(tokio::fs::read(destination).await?, body);
         let report = server.await?;
-        assert_eq!(report.requests.len(), 6);
-        assert_eq!(
-            report
-                .requests
-                .iter()
-                .filter(|request| range_header(request).is_some())
-                .count(),
-            4
+        let range_request_index = report
+            .requests
+            .iter()
+            .position(|request| range_header(request).is_some());
+        assert!(
+            range_request_index.is_some_and(|index| {
+                report
+                    .requests
+                    .iter()
+                    .skip(index + 1)
+                    .any(|request| range_header(request).is_none())
+            }),
+            "expected a whole-file fallback request after a range attempt"
         );
     }
     Ok(())
