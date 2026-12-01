@@ -10,10 +10,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -37,9 +35,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -48,7 +43,26 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material.DismissDirection
+import androidx.compose.material.DismissValue
+import androidx.compose.material.DropdownMenu
+import androidx.compose.material.ExperimentalMaterialApi
+import androidx.compose.material.ExtendedFloatingActionButton
+import androidx.compose.material.Icon
+import androidx.compose.material.IconButton
+import androidx.compose.material.LinearProgressIndicator
+import androidx.compose.material.OutlinedTextField
+import androidx.compose.material.Scaffold
+import androidx.compose.material.Slider
+import androidx.compose.material.SnackbarDuration
+import androidx.compose.material.SnackbarHost
+import androidx.compose.material.SnackbarHostState
+import androidx.compose.material.SnackbarResult
+import androidx.compose.material.Switch
+import androidx.compose.material.Text
+import androidx.compose.material.TextButton
+import androidx.compose.material.rememberDismissState
+import androidx.compose.material.SwipeToDismiss
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.Explore
@@ -56,10 +70,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
@@ -90,50 +102,23 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Workspaces
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material.Divider as HorizontalDivider
+import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -143,9 +128,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -161,7 +144,6 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -187,10 +169,10 @@ internal fun browserLoadingActionDescription(isLoading: Boolean): String =
  * Full-screen browser powered by GeckoView, with multi-tab support and history.
  *
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterialApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun BrowserScreen(
-    themeSeedColor: Long = 0xFF8ECAE6L,
+    themeSeedColor: Long = 0xFF2A6F8BL,
     onThemeColorChange: (Long) -> Unit = {},
     homeRequest: Long = 0L,
     searchRequest: Long = 0L,
@@ -361,7 +343,7 @@ fun BrowserScreen(
             isUrlBarExpanded = false
         }
     }
-    val browserAccentColor = MaterialTheme.colorScheme.primary
+    val browserAccentColor = BrowserTheme.colorScheme.primary
 
     Scaffold(
         snackbarHost = { SnackbarHost(magnetSnackbarHostState) },
@@ -380,10 +362,10 @@ fun BrowserScreen(
                     }
 
                 Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = BrowserTheme.colorScheme.surface,
+                    border = BorderStroke(0.5.dp, BrowserTheme.colorScheme.outlineVariant),
                     modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
-                    tonalElevation = 3.dp,
+                    tonalElevation = 0.dp,
                 ) {
                     if (isUrlBarExpanded) {
                         Row(
@@ -415,9 +397,9 @@ fun BrowserScreen(
                                 leadingIcon = {
                                     Surface(
                                         onClick = { viewModel.openSearchEngineSelector() },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        shape = BrowserTheme.shapes.large,
+                                        color = BrowserTheme.colorScheme.surfaceVariant,
+                                        border = BorderStroke(0.5.dp, BrowserTheme.colorScheme.outlineVariant),
                                         modifier = Modifier.padding(start = 8.dp),
                                     ) {
                                         Row(
@@ -433,7 +415,7 @@ fun BrowserScreen(
                                                 Icons.Default.ArrowDropDown,
                                                 contentDescription = "Select engine",
                                                 modifier = Modifier.size(16.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                tint = BrowserTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
                                     }
@@ -461,15 +443,15 @@ fun BrowserScreen(
                                             Icon(
                                                 Icons.AutoMirrored.Filled.ArrowForward,
                                                 "Navigate",
-                                                tint = MaterialTheme.colorScheme.primary,
+                                                tint = BrowserTheme.colorScheme.primary,
                                             )
                                         }
                                     }
                                 },
-                                shape = RoundedCornerShape(8.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                shape = BrowserTheme.shapes.large,
+                                colors = browserOutlinedTextFieldColors(
+                                    focusedBorderColor = BrowserTheme.colorScheme.primary,
+                                    unfocusedBorderColor = BrowserTheme.colorScheme.outlineVariant,
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -536,21 +518,21 @@ fun BrowserScreen(
                                     Icon(
                                         Icons.Default.Info,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 } else if (isHttps) {
                                     Icon(
                                         Icons.Default.Lock,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        tint = BrowserTheme.colorScheme.tertiary,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 } else {
                                     Icon(
                                         Icons.Default.Warning,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
+                                        tint = BrowserTheme.colorScheme.error,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
@@ -563,11 +545,11 @@ fun BrowserScreen(
                                         url.takeUnless { it == "about:blank" }.orEmpty(),
                                     )
                                 },
-                                shape = RoundedCornerShape(24.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = BrowserTheme.shapes.extraLarge,
+                                color = BrowserTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(
                                     1.dp,
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
+                                    BrowserTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -585,19 +567,19 @@ fun BrowserScreen(
                                             Icons.Default.Search,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                            tint = BrowserTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                         )
                                         Text(
                                             displayAddress,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                            style = BrowserTheme.typography.bodyMedium,
+                                            color = BrowserTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                             modifier = Modifier.padding(start = 8.dp),
                                         )
                                     } else {
                                         Text(
                                             displayAddress,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
+                                            style = BrowserTheme.typography.titleSmall,
+                                            color = BrowserTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
@@ -605,14 +587,14 @@ fun BrowserScreen(
                                         if (uiState.activeTabBlockedRequests > 0) {
                                             Spacer(Modifier.width(6.dp))
                                             Surface(
-                                                shape = MaterialTheme.shapes.extraSmall,
-                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                shape = BrowserTheme.shapes.extraSmall,
+                                                color = BrowserTheme.colorScheme.primaryContainer,
                                                 modifier = Modifier.padding(vertical = 2.dp),
                                             ) {
                                                 Text(
                                                     text = "${uiState.activeTabBlockedRequests} blocked",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    style = BrowserTheme.typography.labelSmall,
+                                                    color = BrowserTheme.colorScheme.onPrimaryContainer,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                 )
                                             }
@@ -633,14 +615,14 @@ fun BrowserScreen(
                                     Icon(
                                         Icons.Default.Close,
                                         contentDescription = "Stop loading",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(20.dp),
                                     )
                                 } else {
                                     Icon(
                                         Icons.Default.Refresh,
                                         contentDescription = "Reload",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
@@ -660,7 +642,7 @@ fun BrowserScreen(
                                     if (isBookmarked) Icons.Default.Star else Icons.Default.StarOutline,
                                     contentDescription = if (isBookmarked) "Bookmarked" else "Bookmark",
                                     tint = if (isBookmarked) browserAccentColor
-                                           else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (canBookmark) 1f else 0.4f),
+                                           else BrowserTheme.colorScheme.onSurfaceVariant.copy(alpha = if (canBookmark) 1f else 0.4f),
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
@@ -695,7 +677,7 @@ fun BrowserScreen(
                 ) {
                     Surface(
                         tonalElevation = 6.dp,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = BrowserTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -705,16 +687,16 @@ fun BrowserScreen(
                             uiState.searchSuggestionError?.let { error ->
                                 Text(
                                     text = error,
-                                    color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    color = BrowserTheme.colorScheme.error,
+                                    style = BrowserTheme.typography.bodySmall,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                 )
                             }
                             if (uiState.showLocalSearchEmpty) {
                                 Text(
                                     text = "No matching bookmarks, history, or open tabs",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = BrowserTheme.typography.bodySmall,
+                                    color = BrowserTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                 )
                             }
@@ -738,7 +720,7 @@ fun BrowserScreen(
                                     Icon(
                                         icon,
                                         null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = BrowserTheme.colorScheme.primary,
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
@@ -746,12 +728,12 @@ fun BrowserScreen(
                                             suggestion.title,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = BrowserTheme.typography.bodyMedium,
                                         )
                                         Text(
                                             suggestion.category,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = BrowserTheme.typography.labelSmall,
+                                            color = BrowserTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                     IconButton(
@@ -768,7 +750,7 @@ fun BrowserScreen(
                                             Icons.Default.NorthWest,
                                             contentDescription = "Complete query",
                                             modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = BrowserTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
@@ -810,13 +792,13 @@ fun BrowserScreen(
             // Error banner
             uiState.activeTab?.errorText?.let { error ->
                 Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
+                    color = BrowserTheme.colorScheme.errorContainer,
                     modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
                 ) {
                     Text(
                         text = error,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
+                        color = BrowserTheme.colorScheme.onErrorContainer,
+                        style = BrowserTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
@@ -832,9 +814,9 @@ fun BrowserScreen(
             ) {
                 Surface(
                     color = if (cfState is CloudflareBypassState.Failed)
-                        MaterialTheme.colorScheme.errorContainer
+                        BrowserTheme.colorScheme.errorContainer
                     else
-                        MaterialTheme.colorScheme.tertiaryContainer,
+                        BrowserTheme.colorScheme.tertiaryContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -848,13 +830,13 @@ fun BrowserScreen(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                color = BrowserTheme.colorScheme.onTertiaryContainer,
                             )
                         } else {
                             Icon(
                                 Icons.Default.Shield,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
+                                tint = BrowserTheme.colorScheme.error,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -866,11 +848,11 @@ fun BrowserScreen(
                                     "${cfState.provider.displayName} bypass failed: ${cfState.reason}"
                                 else -> ""
                             },
-                            style = MaterialTheme.typography.bodySmall,
+                            style = BrowserTheme.typography.bodySmall,
                             color = if (cfState is CloudflareBypassState.Failed)
-                                MaterialTheme.colorScheme.onErrorContainer
+                                BrowserTheme.colorScheme.onErrorContainer
                             else
-                                MaterialTheme.colorScheme.onTertiaryContainer,
+                                BrowserTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.weight(1f),
                         )
                         if (cfState is CloudflareBypassState.Failed) {
@@ -1030,7 +1012,7 @@ fun BrowserScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
+                        .background(BrowserTheme.colorScheme.background)
                         .clickable {},
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1043,8 +1025,8 @@ fun BrowserScreen(
                 Surface(
                     onClick = { viewModel.toggleCompactMode() },
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = BrowserTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.dp, BrowserTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 28.dp)
@@ -1054,7 +1036,7 @@ fun BrowserScreen(
                         Icon(
                             Icons.Default.Fullscreen,
                             contentDescription = "Exit compact mode",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            tint = BrowserTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -1139,8 +1121,8 @@ fun BrowserScreen(
 
                 Surface(
                     tonalElevation = 6.dp,
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = BrowserTheme.shapes.large,
+                    color = BrowserTheme.colorScheme.secondaryContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -1152,7 +1134,7 @@ fun BrowserScreen(
                         Icon(
                             Icons.Default.Download,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            tint = BrowserTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(Modifier.width(8.dp))
@@ -1162,8 +1144,8 @@ fun BrowserScreen(
                             } else {
                                 "$count videos detected — tap to view quality options"
                             },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            style = BrowserTheme.typography.bodySmall,
+                            color = BrowserTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(8.dp))
@@ -1175,7 +1157,7 @@ fun BrowserScreen(
                                 Icons.Default.Close,
                                 "Dismiss",
                                 modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                tint = BrowserTheme.colorScheme.onSecondaryContainer,
                             )
                         }
                     }
@@ -1191,7 +1173,7 @@ fun BrowserScreen(
                         ) {
                             Text(
                                 "Choose video source",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = BrowserTheme.typography.titleMedium,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                             )
                             HorizontalDivider()
@@ -1213,7 +1195,7 @@ fun BrowserScreen(
                                     Icon(
                                         Icons.Default.OndemandVideo,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = BrowserTheme.colorScheme.primary,
                                         modifier = Modifier.size(24.dp),
                                     )
                                     Spacer(Modifier.width(12.dp))
@@ -1222,7 +1204,7 @@ fun BrowserScreen(
                                             VideoInterceptor.extractQuality(video.url)
                                                 ?: VideoInterceptor.extractQuality(video.suggestedFilename)
                                                 ?: video.suggestedFilename,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = BrowserTheme.typography.bodyMedium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -1232,13 +1214,13 @@ fun BrowserScreen(
                                                 val ext = path.substringAfterLast(".", "")
                                                 if (ext.isNotEmpty()) ext.uppercase() else "Video"
                                             },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = BrowserTheme.typography.labelSmall,
+                                            color = BrowserTheme.colorScheme.onSurfaceVariant,
                                         )
                                         Text(
                                             video.url.substringBefore("?").take(60),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                            style = BrowserTheme.typography.labelSmall,
+                                            color = BrowserTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -1262,7 +1244,7 @@ fun BrowserScreen(
                                         Icon(
                                             Icons.Default.PlayArrow,
                                             contentDescription = "Play",
-                                            tint = MaterialTheme.colorScheme.primary,
+                                            tint = BrowserTheme.colorScheme.primary,
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }
@@ -1280,7 +1262,7 @@ fun BrowserScreen(
                                         Icon(
                                             Icons.Default.Download,
                                             contentDescription = "Download",
-                                            tint = MaterialTheme.colorScheme.primary,
+                                            tint = BrowserTheme.colorScheme.primary,
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }
@@ -1322,7 +1304,7 @@ fun BrowserScreen(
                             .verticalScroll(rememberScrollState()),
                     ) {
                         uiState.mediaQueueError?.let { error ->
-                            Text(error, color = MaterialTheme.colorScheme.error)
+                            Text(error, color = BrowserTheme.colorScheme.error)
                         }
                         TextButton(
                             onClick = { viewModel.downloadDetectedVideo(video) },
@@ -1333,7 +1315,7 @@ fun BrowserScreen(
                         }
                         Text(
                             "Extract audio",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = BrowserTheme.typography.labelMedium,
                             modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
                         )
                         listOf("mp3" to "MP3 audio", "m4a" to "M4A audio").forEach { (format, label) ->
@@ -1374,7 +1356,7 @@ fun BrowserScreen(
                         if (otherStreams.isNotEmpty()) {
                             Text(
                                 "Other detected streams:",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = BrowserTheme.typography.labelMedium,
                                 modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                             )
                             otherStreams.forEach { stream ->
@@ -1388,7 +1370,7 @@ fun BrowserScreen(
                         } else if (uiState.mediaFormats.isEmpty()) {
                             Text(
                                 "No selectable formats were found. Automatic quality selection is still available.",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = BrowserTheme.typography.bodySmall,
                                 modifier = Modifier.padding(top = 8.dp),
                             )
                         }
@@ -1406,7 +1388,6 @@ fun BrowserScreen(
     uiState.pendingDownloads.firstOrNull()?.let { download ->
         ModalBottomSheet(
             onDismissRequest = viewModel::clearPendingDownload,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             Column(
                 modifier = Modifier
@@ -1415,10 +1396,10 @@ fun BrowserScreen(
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Download with FetchX?", style = MaterialTheme.typography.titleLarge)
+                Text("Download with FetchX?", style = BrowserTheme.typography.titleLarge)
                 Text(
                     text = download.filename?.takeIf(String::isNotBlank) ?: "Unknown filename",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = BrowserTheme.typography.titleMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1429,13 +1410,13 @@ fun BrowserScreen(
                 )?.let { metadata ->
                     Text(
                         text = metadata,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = BrowserTheme.typography.bodyMedium,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = BrowserTheme.shapes.medium,
+                    color = BrowserTheme.colorScheme.surfaceContainerHighest,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -1444,19 +1425,19 @@ fun BrowserScreen(
                     ) {
                         Text(
                             "Save to",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = BrowserTheme.typography.labelMedium,
+                            color = BrowserTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
                             "FetchX app storage",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = BrowserTheme.typography.bodyMedium,
                         )
                     }
                 }
                 Text(
                     "If you cancel, the browser cannot continue this response.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = BrowserTheme.typography.bodySmall,
+                    color = BrowserTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1724,7 +1705,7 @@ private fun FetchxRemotePopupDialog(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .height(440.dp),
-            shape = RoundedCornerShape(8.dp),
+            shape = BrowserTheme.shapes.large,
             tonalElevation = 8.dp,
         ) {
             Column {
@@ -1737,7 +1718,7 @@ private fun FetchxRemotePopupDialog(
                 ) {
                     Text(
                         text = "FetchX Remote",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = BrowserTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(onClick = onDismiss) {
@@ -1784,7 +1765,7 @@ internal fun EssentialsPage(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(BrowserTheme.colorScheme.background)
     ) {
         Column(
             modifier = Modifier
@@ -1799,13 +1780,13 @@ internal fun EssentialsPage(
             ) {
                 Text(
                     text = "FetchX",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = BrowserTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = BrowserTheme.colorScheme.onSurface,
                 )
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = BrowserTheme.shapes.medium,
+                    color = BrowserTheme.colorScheme.surfaceContainerLow,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1819,8 +1800,8 @@ internal fun EssentialsPage(
                         )
                         Text(
                             text = profileName,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = BrowserTheme.typography.labelMedium,
+                            color = BrowserTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                         )
                     }
@@ -1829,28 +1810,28 @@ internal fun EssentialsPage(
 
             Text(
                 text = timeLabel,
-                style = MaterialTheme.typography.displaySmall,
+                style = BrowserTheme.typography.displaySmall,
                 fontWeight = FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = BrowserTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .padding(top = 28.dp),
             )
             Text(
                 text = dateLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = BrowserTheme.typography.bodySmall,
+                color = BrowserTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .padding(top = 4.dp, bottom = 20.dp),
             )
             Surface(
                 onClick = onSearch,
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = BrowserTheme.shapes.extraLarge,
+                color = BrowserTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(
                     1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
+                    BrowserTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1868,14 +1849,14 @@ internal fun EssentialsPage(
                     SearchEngineIcon(engine = selectedSearchEngine, size = 20.dp)
                     Text(
                         text = "Search or type URL",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = BrowserTheme.typography.bodyLarge,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -1884,11 +1865,11 @@ internal fun EssentialsPage(
             Spacer(Modifier.height(16.dp))
             Surface(
                 onClick = onOpenDownloads,
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = BrowserTheme.shapes.medium,
+                color = BrowserTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(
                     1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
+                    BrowserTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1908,15 +1889,15 @@ internal fun EssentialsPage(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = BrowserTheme.shapes.medium,
+                        color = BrowserTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.size(40.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 Icons.Default.Download,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = BrowserTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -1924,8 +1905,8 @@ internal fun EssentialsPage(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Downloads",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            style = BrowserTheme.typography.titleSmall,
+                            color = BrowserTheme.colorScheme.onSurface,
                         )
                         Text(
                             text = when (ongoingDownloadCount) {
@@ -1933,14 +1914,14 @@ internal fun EssentialsPage(
                                 1 -> "1 ongoing download"
                                 else -> "$ongoingDownloadCount ongoing downloads"
                             },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = BrowserTheme.typography.bodySmall,
+                            color = BrowserTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -1953,15 +1934,15 @@ internal fun EssentialsPage(
             ) {
                 Text(
                     text = "Top sites",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
+                    style = BrowserTheme.typography.titleMedium,
+                    color = BrowserTheme.colorScheme.onBackground,
                     modifier = Modifier.weight(1f),
                 )
                 if (recentEntries.isNotEmpty()) {
                     Text(
                         text = "Most visited",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = BrowserTheme.typography.labelMedium,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -1969,8 +1950,8 @@ internal fun EssentialsPage(
             if (recentEntries.isEmpty()) {
                 Text(
                     text = "Sites you visit will appear here",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = BrowserTheme.typography.bodyMedium,
+                    color = BrowserTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 20.dp),
@@ -1994,7 +1975,7 @@ internal fun EssentialsPage(
                             val siteColor = try {
                                 Color(android.graphics.Color.parseColor(entry.colorHex))
                             } catch (_: IllegalArgumentException) {
-                                MaterialTheme.colorScheme.primary
+                                BrowserTheme.colorScheme.primary
                             }
                             val siteTextColor =
                                 if (android.graphics.Color.luminance(siteColor.toArgb()) > 0.45f) {
@@ -2016,7 +1997,7 @@ internal fun EssentialsPage(
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
                                         text = entry.initial.take(1).uppercase(),
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = BrowserTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Medium,
                                         color = siteTextColor,
                                     )
@@ -2025,8 +2006,8 @@ internal fun EssentialsPage(
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = entry.title,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                style = BrowserTheme.typography.labelMedium,
+                                color = BrowserTheme.colorScheme.onSurface,
                                 maxLines = 2,
                                 minLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -2038,7 +2019,7 @@ internal fun EssentialsPage(
             }
 
             Spacer(Modifier.height(24.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(color = BrowserTheme.colorScheme.outlineVariant)
             Spacer(Modifier.height(20.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2070,9 +2051,9 @@ private fun EssentialsLibraryAction(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = BrowserTheme.shapes.medium,
+        color = BrowserTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, BrowserTheme.colorScheme.outlineVariant),
         modifier = modifier.heightIn(min = 56.dp),
     ) {
         Row(
@@ -2083,13 +2064,13 @@ private fun EssentialsLibraryAction(
             Icon(
                 icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = BrowserTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = BrowserTheme.typography.bodyMedium,
+                color = BrowserTheme.colorScheme.onSurface,
             )
         }
     }
@@ -2131,8 +2112,8 @@ private fun BrowserDownloadStatus(
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        color = BrowserTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 4.dp,
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -2144,14 +2125,14 @@ private fun BrowserDownloadStatus(
                 Icon(
                     Icons.Default.Download,
                     contentDescription = "Download status",
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = BrowserTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.fileName,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = BrowserTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -2160,16 +2141,16 @@ private fun BrowserDownloadStatus(
                             append(status)
                             detail?.let { append(" · ").append(it) }
                         },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = BrowserTheme.typography.labelSmall,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Text(
                     text = "Downloads",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
+                    style = BrowserTheme.typography.labelMedium,
+                    color = BrowserTheme.colorScheme.primary,
                 )
             }
             if (state is DownloadState.Active) {
@@ -2200,8 +2181,8 @@ internal fun BrowserBottomBar(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = BrowserTheme.colorScheme.surface,
+        border = BorderStroke(0.5.dp, BrowserTheme.colorScheme.outlineVariant),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -2222,8 +2203,8 @@ internal fun BrowserBottomBar(
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
-                    tint = if (canGoBack) MaterialTheme.colorScheme.onSurface
-                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                    tint = if (canGoBack) BrowserTheme.colorScheme.onSurface
+                    else BrowserTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -2236,7 +2217,7 @@ internal fun BrowserBottomBar(
                 Icon(
                     Icons.Default.Home,
                     contentDescription = "Home",
-                    tint = MaterialTheme.colorScheme.onSurface,
+                    tint = BrowserTheme.colorScheme.onSurface,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -2255,19 +2236,19 @@ internal fun BrowserBottomBar(
                     },
             ) {
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurface),
+                    shape = BrowserTheme.shapes.large,
+                    border = BorderStroke(1.5.dp, BrowserTheme.colorScheme.onSurface),
                     color = Color.Transparent,
                     modifier = Modifier.size(22.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = if (tabCount > 99) "∞" else tabCount.toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(
+                            style = BrowserTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Medium,
                                 fontSize = 11.sp,
                             ),
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = BrowserTheme.colorScheme.onSurface,
                         )
                     }
                 }
@@ -2294,7 +2275,7 @@ internal fun BrowserBottomBar(
                         } else {
                             "Downloads"
                         },
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = BrowserTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -2308,7 +2289,7 @@ internal fun BrowserBottomBar(
                 Icon(
                     Icons.Default.MoreVert,
                     contentDescription = "Menu",
-                    tint = MaterialTheme.colorScheme.onSurface,
+                    tint = BrowserTheme.colorScheme.onSurface,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -2317,7 +2298,6 @@ internal fun BrowserBottomBar(
 }
 
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BrowserMenuSheet(
     activeTab: TabState?,
@@ -2355,10 +2335,10 @@ private fun BrowserMenuSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         dragHandle = null,
-        shape = RoundedCornerShape(8.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = BrowserTheme.colorScheme.surface,
+        contentColor = BrowserTheme.colorScheme.onSurface,
+        scrimColor = BrowserTheme.colorScheme.scrim.copy(alpha = 0.5f),
     ) {
         Column(
             modifier = Modifier
@@ -2376,17 +2356,17 @@ private fun BrowserMenuSheet(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = BrowserTheme.shapes.small,
                         color = browserAccentColor,
                         modifier = Modifier.size(24.dp),
                     ) {}
                     Spacer(Modifier.width(10.dp))
                     Text(
                         "FetchX",
-                        style = MaterialTheme.typography.titleMedium.copy(
+                        style = BrowserTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Medium,
                         ),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = BrowserTheme.colorScheme.onSurface,
                     )
                 }
                 IconButton(
@@ -2396,16 +2376,16 @@ private fun BrowserMenuSheet(
                     Icon(
                         Icons.Default.Close,
                         contentDescription = "Close menu",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
             // Quick Actions Grid (labeled icon buttons)
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                color = BrowserTheme.colorScheme.surfaceContainer,
+                shape = BrowserTheme.shapes.small,
+                border = BorderStroke(1.dp, BrowserTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -2433,24 +2413,24 @@ private fun BrowserMenuSheet(
                         ),
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (activeTab?.canGoBack == true) MaterialTheme.colorScheme.surfaceVariant
-                                   else MaterialTheme.colorScheme.surface,
+                            shape = BrowserTheme.shapes.small,
+                            color = if (activeTab?.canGoBack == true) BrowserTheme.colorScheme.surfaceVariant
+                                   else BrowserTheme.colorScheme.surface,
                             modifier = Modifier.size(48.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Back",
-                                    tint = if (activeTab?.canGoBack == true) MaterialTheme.colorScheme.onSurface
-                                           else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                    tint = if (activeTab?.canGoBack == true) BrowserTheme.colorScheme.onSurface
+                                           else BrowserTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text("Back", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Back", style = BrowserTheme.typography.labelSmall,
+                            color = BrowserTheme.colorScheme.onSurfaceVariant)
                     }
                     // Forward remains available here while the main bar stays compact.
                     Column(
@@ -2461,17 +2441,17 @@ private fun BrowserMenuSheet(
                         ),
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (activeTab?.canGoForward == true) MaterialTheme.colorScheme.surfaceVariant
-                                   else MaterialTheme.colorScheme.surface,
+                            shape = BrowserTheme.shapes.small,
+                            color = if (activeTab?.canGoForward == true) BrowserTheme.colorScheme.surfaceVariant
+                                   else BrowserTheme.colorScheme.surface,
                             modifier = Modifier.size(48.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.ArrowForward,
                                     contentDescription = "Forward",
-                                    tint = if (activeTab?.canGoForward == true) MaterialTheme.colorScheme.onSurface
-                                           else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                    tint = if (activeTab?.canGoForward == true) BrowserTheme.colorScheme.onSurface
+                                           else BrowserTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
@@ -2479,8 +2459,8 @@ private fun BrowserMenuSheet(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             "Forward",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = BrowserTheme.typography.labelSmall,
+                            color = BrowserTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     // Reload
@@ -2489,8 +2469,8 @@ private fun BrowserMenuSheet(
                         modifier = Modifier.clickable(onClick = onReload),
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = BrowserTheme.shapes.small,
+                            color = BrowserTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.size(48.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -2498,14 +2478,14 @@ private fun BrowserMenuSheet(
                                     if (activeTab?.isLoading == true) Icons.Default.Close
                                     else Icons.Default.Refresh,
                                     contentDescription = browserLoadingActionDescription(activeTab?.isLoading == true),
-                                    tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
+                                    tint = BrowserTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
                             }
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
                             browserLoadingActionLabel(activeTab?.isLoading == true),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            style = BrowserTheme.typography.labelSmall,
+                            color = BrowserTheme.colorScheme.onSurfaceVariant)
                     }
                     // Bookmark
                     Column(
@@ -2516,29 +2496,29 @@ private fun BrowserMenuSheet(
                         ),
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isBookmarked) MaterialTheme.colorScheme.primaryContainer
-                                   else if (canBookmark) MaterialTheme.colorScheme.surfaceVariant
-                                   else MaterialTheme.colorScheme.surface,
-                            border = if (isBookmarked) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+                            shape = BrowserTheme.shapes.small,
+                            color = if (isBookmarked) BrowserTheme.colorScheme.primaryContainer
+                                   else if (canBookmark) BrowserTheme.colorScheme.surfaceVariant
+                                   else BrowserTheme.colorScheme.surface,
+                            border = if (isBookmarked) BorderStroke(1.dp, BrowserTheme.colorScheme.primary) else null,
                             modifier = Modifier.size(48.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     if (isBookmarked) Icons.Default.Star else Icons.Default.StarOutline,
                                     contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark",
-                                    tint = if (isBookmarked) MaterialTheme.colorScheme.onPrimaryContainer
-                                           else if (canBookmark) MaterialTheme.colorScheme.onSurface
-                                           else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                    tint = if (isBookmarked) BrowserTheme.colorScheme.onPrimaryContainer
+                                           else if (canBookmark) BrowserTheme.colorScheme.onSurface
+                                           else BrowserTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(if (isBookmarked) "Saved" else "Save",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isBookmarked) MaterialTheme.colorScheme.primary
-                                   else MaterialTheme.colorScheme.onSurfaceVariant)
+                            style = BrowserTheme.typography.labelSmall,
+                            color = if (isBookmarked) BrowserTheme.colorScheme.primary
+                                   else BrowserTheme.colorScheme.onSurfaceVariant)
                     }
                     // Download
                     Column(
@@ -2549,26 +2529,26 @@ private fun BrowserMenuSheet(
                         ),
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (canDownload) MaterialTheme.colorScheme.primaryContainer
-                                   else MaterialTheme.colorScheme.surface,
-                            border = if (canDownload) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+                            shape = BrowserTheme.shapes.small,
+                            color = if (canDownload) BrowserTheme.colorScheme.primaryContainer
+                                   else BrowserTheme.colorScheme.surface,
+                            border = if (canDownload) BorderStroke(1.dp, BrowserTheme.colorScheme.primary) else null,
                             modifier = Modifier.size(48.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Default.Download,
                                     contentDescription = "Download",
-                                    tint = if (canDownload) MaterialTheme.colorScheme.onPrimaryContainer
-                                           else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                    tint = if (canDownload) BrowserTheme.colorScheme.onPrimaryContainer
+                                           else BrowserTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text("Download", style = MaterialTheme.typography.labelSmall,
-                            color = if (canDownload) MaterialTheme.colorScheme.primary
-                                   else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Download", style = BrowserTheme.typography.labelSmall,
+                            color = if (canDownload) BrowserTheme.colorScheme.primary
+                                   else BrowserTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -2579,46 +2559,46 @@ private fun BrowserMenuSheet(
                 val canUseWebPageActions = isHttpOrHttpsPageUrl(activeTab.url)
                 Text(
                     text = "Page",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = BrowserTheme.typography.labelMedium,
+                    color = BrowserTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
                 )
                 BrowserMenuItemRow(
                     icon = Icons.Default.FindInPage,
                     title = "Find in page",
-                    iconTint = MaterialTheme.colorScheme.onSurface,
+                    iconTint = BrowserTheme.colorScheme.onSurface,
                     onClick = onFindInPage,
                 )
                 BrowserMenuItemRow(
                     icon = Icons.Default.Share,
                     title = "Share page",
-                    iconTint = MaterialTheme.colorScheme.onSurface,
+                    iconTint = BrowserTheme.colorScheme.onSurface,
                     enabled = canUseWebPageActions,
                     onClick = onSharePage,
                 )
                 BrowserMenuItemRow(
                     icon = Icons.Default.ContentCopy,
                     title = "Copy URL",
-                    iconTint = MaterialTheme.colorScheme.onSurface,
+                    iconTint = BrowserTheme.colorScheme.onSurface,
                     enabled = canUseWebPageActions,
                     onClick = onCopyUrl,
                 )
                 BrowserMenuItemRow(
                     icon = Icons.Default.OpenInBrowser,
                     title = "Open in external browser",
-                    iconTint = MaterialTheme.colorScheme.onSurface,
+                    iconTint = BrowserTheme.colorScheme.onSurface,
                     enabled = canUseWebPageActions,
                     onClick = onOpenExternally,
                 )
                 BrowserMenuItemRow(
                     icon = Icons.Default.DesktopWindows,
                     title = "Desktop site",
-                    iconTint = MaterialTheme.colorScheme.onSurface,
+                    iconTint = BrowserTheme.colorScheme.onSurface,
                     badgeText = if (activeTab.desktopSiteEnabled) "On" else "Off",
                     badgeColor = if (activeTab.desktopSiteEnabled) {
-                        MaterialTheme.colorScheme.primaryContainer
+                        BrowserTheme.colorScheme.primaryContainer
                     } else {
-                        MaterialTheme.colorScheme.surfaceVariant
+                        BrowserTheme.colorScheme.surfaceVariant
                     },
                     enabled = canUseWebPageActions,
                     onClick = onToggleDesktopSite,
@@ -2629,20 +2609,20 @@ private fun BrowserMenuSheet(
             // ── Section: Tabs & Viewing ────────────────────────────────────
             Text(
                 text = "Tabs & viewing",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = BrowserTheme.typography.labelMedium,
+                color = BrowserTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Add,
                 title = "New Tab",
-                iconTint = MaterialTheme.colorScheme.onSurface,
+                iconTint = BrowserTheme.colorScheme.onSurface,
                 onClick = onNewTab,
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.GridView,
                 title = "Tabs Overview",
-                iconTint = MaterialTheme.colorScheme.onSurface,
+                iconTint = BrowserTheme.colorScheme.onSurface,
                 badgeText = "${uiState.tabs.size} open",
                 onClick = onOpenTabs,
             )
@@ -2651,28 +2631,28 @@ private fun BrowserMenuSheet(
             // ── Section: Privacy & Security ────────────────────────────────
             Text(
                 text = "Privacy & security",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = BrowserTheme.typography.labelMedium,
+                color = BrowserTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Shield,
                 title = "Tracking Protection",
-                iconTint = MaterialTheme.colorScheme.onSurface,
+                iconTint = BrowserTheme.colorScheme.onSurface,
                 badgeText = "${uiState.activeTabBlockedRequests} blocked",
-                badgeColor = MaterialTheme.colorScheme.tertiaryContainer,
+                badgeColor = BrowserTheme.colorScheme.tertiaryContainer,
                 onClick = onOpenTrackerDetails,
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Security,
                 title = "Ad blocking",
-                iconTint = MaterialTheme.colorScheme.onSurface,
+                iconTint = BrowserTheme.colorScheme.onSurface,
                 onClick = onOpenAdBlockingSettings,
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Security,
                 title = "Privacy & Security",
-                iconTint = MaterialTheme.colorScheme.onSurface,
+                iconTint = BrowserTheme.colorScheme.onSurface,
                 onClick = onOpenPrivacySettings,
             )
 
@@ -2681,27 +2661,27 @@ private fun BrowserMenuSheet(
             // ── Section: Library ───────────────────────────────────────────
             Text(
                 text = "Library",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = BrowserTheme.typography.labelMedium,
+                color = BrowserTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Download,
                 title = "Downloads",
-                iconTint = MaterialTheme.colorScheme.onSurface,
+                iconTint = BrowserTheme.colorScheme.onSurface,
                 onClick = onOpenDownloads,
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Bookmarks,
                 title = "Bookmarks",
-                iconTint = MaterialTheme.colorScheme.onSurface,
+                iconTint = BrowserTheme.colorScheme.onSurface,
                 badgeText = if (uiState.bookmarks.isNotEmpty()) "${uiState.bookmarks.size}" else null,
                 onClick = onOpenBookmarks,
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.History,
                 title = "History",
-                iconTint = MaterialTheme.colorScheme.onSurface,
+                iconTint = BrowserTheme.colorScheme.onSurface,
                 onClick = onOpenHistory,
             )
 
@@ -2710,21 +2690,21 @@ private fun BrowserMenuSheet(
             // ── Section: Preferences ───────────────────────────────────────
             Text(
                 text = "Preferences",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = BrowserTheme.typography.labelMedium,
+                color = BrowserTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Extension,
                 title = "FetchX Remote",
                 subtitle = "Connect or add a download",
-                iconTint = MaterialTheme.colorScheme.onSurface,
+                iconTint = BrowserTheme.colorScheme.onSurface,
                 onClick = onOpenFetchxRemote,
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Extension,
                 title = "Extensions",
-                iconTint = MaterialTheme.colorScheme.onSurface,
+                iconTint = BrowserTheme.colorScheme.onSurface,
                 badgeText = if (uiState.extensionManagerState.extensions.isNotEmpty())
                     "${uiState.extensionManagerState.extensions.size}" else null,
                 onClick = onOpenExtensions,
@@ -2733,37 +2713,37 @@ private fun BrowserMenuSheet(
                 icon = Icons.Default.Workspaces,
                 title = "Spaces & Profiles",
                 subtitle = uiState.selectedProfile?.name ?: "Default",
-                iconTint = MaterialTheme.colorScheme.onSurface,
+                iconTint = BrowserTheme.colorScheme.onSurface,
                 onClick = onOpenSpaces,
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Palette,
                 title = "Theme & Appearance",
-                iconTint = MaterialTheme.colorScheme.onSurface,
+                iconTint = BrowserTheme.colorScheme.onSurface,
                 onClick = onOpenThemePicker,
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Fullscreen,
                 title = "Compact Mode",
-                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                iconTint = BrowserTheme.colorScheme.onSurfaceVariant,
                 onClick = onToggleCompactMode,
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Settings,
                 title = "Settings",
-                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                iconTint = BrowserTheme.colorScheme.onSurfaceVariant,
                 onClick = onOpenSettings,
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Storage,
                 title = "Storage Usage",
-                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                iconTint = BrowserTheme.colorScheme.onSurfaceVariant,
                 onClick = onOpenStorage,
             )
             BrowserMenuItemRow(
                 icon = Icons.Default.Update,
                 title = "Check for Updates",
-                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                iconTint = BrowserTheme.colorScheme.onSurfaceVariant,
                 onClick = onOpenUpdates,
             )
         }
@@ -2794,10 +2774,10 @@ internal fun FindInPagePanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 8.dp),
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = BrowserTheme.shapes.large,
+            color = BrowserTheme.colorScheme.surfaceContainerHigh,
+            contentColor = BrowserTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, BrowserTheme.colorScheme.outlineVariant),
         ) {
             Column(
                 modifier = Modifier
@@ -2810,7 +2790,7 @@ internal fun FindInPagePanel(
                 ) {
                     Text(
                         text = "Find in page",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = BrowserTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(
@@ -2820,7 +2800,7 @@ internal fun FindInPagePanel(
                         Icon(
                             Icons.Default.Close,
                             contentDescription = "Close Find in page",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -2853,7 +2833,7 @@ internal fun FindInPagePanel(
                                     Icon(
                                         Icons.Default.Clear,
                                         contentDescription = "Clear search",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
@@ -2863,9 +2843,9 @@ internal fun FindInPagePanel(
                         Text(
                             text = if (state.error != null) "—"
                             else "${if (state.found) state.currentMatch else 0} / ${state.totalMatches}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (state.error != null) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = BrowserTheme.typography.labelLarge,
+                            color = if (state.error != null) BrowserTheme.colorScheme.error
+                            else BrowserTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.semantics {
                                 contentDescription = state.error
                                     ?: "${if (state.found) state.currentMatch else 0} of ${state.totalMatches} matches"
@@ -2877,8 +2857,8 @@ internal fun FindInPagePanel(
                 state.error?.let { error ->
                     Text(
                         text = error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        style = BrowserTheme.typography.bodySmall,
+                        color = BrowserTheme.colorScheme.error,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
@@ -2896,7 +2876,7 @@ internal fun FindInPagePanel(
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     IconButton(
@@ -2909,7 +2889,7 @@ internal fun FindInPagePanel(
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowForward,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -2929,11 +2909,11 @@ private fun BrowserMenuItemRow(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val resolvedIconTint = iconTint ?: MaterialTheme.colorScheme.onSurfaceVariant
+    val resolvedIconTint = iconTint ?: BrowserTheme.colorScheme.onSurfaceVariant
     Surface(
         onClick = onClick,
         enabled = enabled,
-        color = MaterialTheme.colorScheme.surface,
+        color = BrowserTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -2944,7 +2924,7 @@ private fun BrowserMenuItemRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = BrowserTheme.shapes.small,
                 color = resolvedIconTint.copy(alpha = 0.12f),
                 modifier = Modifier.size(36.dp),
             ) {
@@ -2954,7 +2934,7 @@ private fun BrowserMenuItemRow(
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                         tint = if (enabled) resolvedIconTint
-                               else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                               else BrowserTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                     )
                 }
             }
@@ -2962,31 +2942,31 @@ private fun BrowserMenuItemRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodyMedium.copy(
+                    style = BrowserTheme.typography.bodyMedium.copy(
                         fontWeight = FontWeight.Medium,
                     ),
-                    color = if (enabled) MaterialTheme.colorScheme.onSurface
-                           else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                    color = if (enabled) BrowserTheme.colorScheme.onSurface
+                           else BrowserTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = BrowserTheme.typography.labelSmall,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
             if (!badgeText.isNullOrBlank()) {
                 Surface(
-                    shape = MaterialTheme.shapes.extraSmall,
-                    color = badgeColor ?: MaterialTheme.colorScheme.surfaceVariant,
+                    shape = BrowserTheme.shapes.extraSmall,
+                    color = badgeColor ?: BrowserTheme.colorScheme.surfaceVariant,
                 ) {
                     Text(
                         text = badgeText,
-                        style = MaterialTheme.typography.labelSmall.copy(
+                        style = BrowserTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Medium,
                         ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
@@ -3011,13 +2991,13 @@ private fun SpaceSwitcherDialog(
                     val isSelected = profile.id == selectedProfileId
                     val accentColor = try {
                         Color(android.graphics.Color.parseColor(profile.accent))
-                    } catch (_: Exception) { MaterialTheme.colorScheme.primary }
+                    } catch (_: Exception) { BrowserTheme.colorScheme.primary }
                     Surface(
                         onClick = { onSelect(profile.id) },
-                        shape = MaterialTheme.shapes.medium,
+                        shape = BrowserTheme.shapes.medium,
                         color = if (isSelected)
                             accentColor.copy(alpha = 0.15f)
-                        else MaterialTheme.colorScheme.surfaceVariant,
+                        else BrowserTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
@@ -3032,11 +3012,11 @@ private fun SpaceSwitcherDialog(
                             Column(
                                 modifier = Modifier.weight(1f).padding(start = 12.dp),
                             ) {
-                                Text(profile.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(profile.name, style = BrowserTheme.typography.bodyMedium)
                                 Text(
                                     profile.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = BrowserTheme.typography.bodySmall,
+                                    color = BrowserTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             if (isSelected) {
@@ -3098,16 +3078,16 @@ private fun ThemePickerDialog(
                         modifier = Modifier.size(48.dp),
                     ) {}
                     Column {
-                        Text("Primary color", style = MaterialTheme.typography.labelMedium)
+                        Text("Primary color", style = BrowserTheme.typography.labelMedium)
                         Text(
                             "#%06X".format(selectedSeed.and(0xFFFFFFL).toInt()),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = BrowserTheme.typography.bodySmall,
+                            color = BrowserTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
                 // Hue slider
-                Text("Hue", style = MaterialTheme.typography.labelMedium)
+                Text("Hue", style = BrowserTheme.typography.labelMedium)
                 Slider(
                     value = hue,
                     onValueChange = { newHue ->
@@ -3120,7 +3100,7 @@ private fun ThemePickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 // Preset dots
-                Text("Presets", style = MaterialTheme.typography.labelMedium)
+                Text("Presets", style = BrowserTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     presets.forEach { (name, seed) ->
                         val isActive = selectedSeed == seed
@@ -3134,7 +3114,7 @@ private fun ThemePickerDialog(
                             shape = CircleShape,
                             color = Color(seed),
                             border = if (isActive)
-                                androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.onBackground)
+                                androidx.compose.foundation.BorderStroke(2.dp, BrowserTheme.colorScheme.onBackground)
                             else null,
                             modifier = Modifier
                                 .size(48.dp)
@@ -3165,9 +3145,9 @@ fun SearchEngineIcon(
     size: androidx.compose.ui.unit.Dp = 20.dp,
 ) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = BrowserTheme.shapes.small,
+        color = BrowserTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(0.5.dp, BrowserTheme.colorScheme.outlineVariant),
         modifier = modifier.size(size),
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -3175,41 +3155,41 @@ fun SearchEngineIcon(
                 SearchEngine.GOOGLE -> {
                     Text(
                         text = "G",
-                        style = MaterialTheme.typography.labelMedium.copy(
+                        style = BrowserTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Medium,
                             fontSize = (size.value * 0.55f).sp,
                             lineHeight = (size.value * 0.55f).sp,
                         ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 SearchEngine.BING -> {
                     Text(
                         text = "b",
-                        style = MaterialTheme.typography.labelMedium.copy(
+                        style = BrowserTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Medium,
                             fontSize = (size.value * 0.58f).sp,
                             lineHeight = (size.value * 0.58f).sp,
                         ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 SearchEngine.DUCKDUCKGO -> {
                     Text(
                         text = "D",
-                        style = MaterialTheme.typography.labelMedium.copy(
+                        style = BrowserTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Medium,
                             fontSize = (size.value * 0.55f).sp,
                             lineHeight = (size.value * 0.55f).sp,
                         ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 SearchEngine.BRAVE -> {
                     Icon(
                         Icons.Default.Shield,
                         contentDescription = engine.displayName,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(size * 0.60f),
                     )
                 }
@@ -3217,7 +3197,7 @@ fun SearchEngineIcon(
                     Icon(
                         Icons.Default.Search,
                         contentDescription = engine.displayName,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(size * 0.60f),
                     )
                 }
@@ -3225,7 +3205,7 @@ fun SearchEngineIcon(
                     Icon(
                         Icons.Default.Eco,
                         contentDescription = engine.displayName,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(size * 0.60f),
                     )
                 }
@@ -3233,7 +3213,7 @@ fun SearchEngineIcon(
                     Icon(
                         Icons.Default.Star,
                         contentDescription = engine.displayName,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(size * 0.60f),
                     )
                 }
@@ -3241,7 +3221,7 @@ fun SearchEngineIcon(
                     Icon(
                         Icons.Default.Explore,
                         contentDescription = engine.displayName,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(size * 0.60f),
                     )
                 }
@@ -3249,7 +3229,7 @@ fun SearchEngineIcon(
                     Icon(
                         Icons.AutoMirrored.Filled.MenuBook,
                         contentDescription = engine.displayName,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(size * 0.55f),
                     )
                 }
@@ -3257,7 +3237,7 @@ fun SearchEngineIcon(
                     Icon(
                         Icons.Default.PlayArrow,
                         contentDescription = engine.displayName,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(size * 0.62f),
                     )
                 }
@@ -3267,7 +3247,6 @@ fun SearchEngineIcon(
 }
 
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SearchEngineSelectorDialog(
     current: SearchEngine,
@@ -3300,18 +3279,18 @@ private fun SearchEngineSelectorDialog(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     engine.displayName,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = BrowserTheme.typography.bodyMedium,
                                 )
                                 if (engine.isPrivate) {
                                     Surface(
-                                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                                        shape = MaterialTheme.shapes.extraSmall,
+                                        color = BrowserTheme.colorScheme.tertiaryContainer,
+                                        shape = BrowserTheme.shapes.extraSmall,
                                         modifier = Modifier.padding(start = 6.dp),
                                     ) {
                                         Text(
                                             "private",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            style = BrowserTheme.typography.labelSmall,
+                                            color = BrowserTheme.colorScheme.onTertiaryContainer,
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
                                         )
                                     }
@@ -3319,15 +3298,15 @@ private fun SearchEngineSelectorDialog(
                             }
                             Text(
                                 engine.homepage.removePrefix("https://"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = BrowserTheme.typography.bodySmall,
+                                color = BrowserTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         if (isSelected) {
                             Icon(
                                 Icons.Default.Star,
                                 contentDescription = "Selected",
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = BrowserTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -3343,7 +3322,7 @@ private fun SearchEngineSelectorDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterialApi::class)
 @Composable
 internal fun TabGridSheet(
     tabs: List<TabState>,
@@ -3367,13 +3346,13 @@ internal fun TabGridSheet(
         filterVisibleTabs(tabs, searchQuery, filterSpaceId)
     }
 
-    val backgroundColor = MaterialTheme.colorScheme.background
-    val cardBg = MaterialTheme.colorScheme.surfaceContainer
-    val cardBorder = MaterialTheme.colorScheme.outlineVariant
-    val previewSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
-    val primaryTextColor = MaterialTheme.colorScheme.onSurface
-    val secondaryTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val browserAccentColor = MaterialTheme.colorScheme.primary
+    val backgroundColor = BrowserTheme.colorScheme.background
+    val cardBg = BrowserTheme.colorScheme.surfaceContainer
+    val cardBorder = BrowserTheme.colorScheme.outlineVariant
+    val previewSurfaceColor = BrowserTheme.colorScheme.surfaceContainerLow
+    val primaryTextColor = BrowserTheme.colorScheme.onSurface
+    val secondaryTextColor = BrowserTheme.colorScheme.onSurfaceVariant
+    val browserAccentColor = BrowserTheme.colorScheme.primary
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -3408,13 +3387,13 @@ internal fun TabGridSheet(
                         ) {
                             Text(
                                 text = "Tabs",
-                                style = MaterialTheme.typography.titleLarge,
+                                style = BrowserTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Medium,
                                 color = primaryTextColor,
                             )
                             Text(
                                 text = "${tabs.size} open",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = BrowserTheme.typography.labelMedium,
                                 color = secondaryTextColor,
                             )
                         }
@@ -3466,8 +3445,8 @@ internal fun TabGridSheet(
                                     }
                                     if (visibleTabs.isNotEmpty()) {
                                         DropdownMenuItem(
-                                            text = { Text("Close all tabs", color = MaterialTheme.colorScheme.error) },
-                                            leadingIcon = { Icon(Icons.Default.Close, null, tint = MaterialTheme.colorScheme.error) },
+                                            text = { Text("Close all tabs", color = BrowserTheme.colorScheme.error) },
+                                            leadingIcon = { Icon(Icons.Default.Close, null, tint = BrowserTheme.colorScheme.error) },
                                             onClick = {
                                                 showMenu = false
                                                 showCloseAllConfirm = true
@@ -3512,14 +3491,12 @@ internal fun TabGridSheet(
                                     Icon(Icons.Default.Close, contentDescription = "Close search", tint = secondaryTextColor)
                                 }
                             },
-                            shape = RoundedCornerShape(8.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = BrowserTheme.shapes.small,
+                            colors = browserOutlinedTextFieldColors(
+                                focusedContainerColor = BrowserTheme.colorScheme.surfaceContainer,
                                 focusedBorderColor = browserAccentColor.copy(alpha = 0.6f),
                                 unfocusedBorderColor = cardBorder.copy(alpha = 0.6f),
                                 focusedTextColor = primaryTextColor,
-                                unfocusedTextColor = primaryTextColor,
                             ),
                         )
                     }
@@ -3540,9 +3517,9 @@ internal fun TabGridSheet(
                                 modifier = Modifier.testTag("tab-space-filter-all"),
                                 shape = CircleShape,
                                 color = if (isAllSelected) {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                    BrowserTheme.colorScheme.surfaceContainerHigh
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceContainer
+                                    BrowserTheme.colorScheme.surfaceContainer
                                 },
                                 border = BorderStroke(
                                     1.dp,
@@ -3551,7 +3528,7 @@ internal fun TabGridSheet(
                             ) {
                                 Text(
                                     text = "All spaces · ${tabs.size}",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = BrowserTheme.typography.labelMedium,
                                     color = if (isAllSelected) primaryTextColor else secondaryTextColor,
                                     fontWeight = if (isAllSelected) FontWeight.Medium else FontWeight.Normal,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -3571,9 +3548,9 @@ internal fun TabGridSheet(
                                     modifier = Modifier.testTag("tab-space-filter-${profile.id}"),
                                     shape = CircleShape,
                                     color = if (isSelected) {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                        BrowserTheme.colorScheme.surfaceContainerHigh
                                     } else {
-                                        MaterialTheme.colorScheme.surfaceContainer
+                                        BrowserTheme.colorScheme.surfaceContainer
                                     },
                                     border = BorderStroke(
                                         1.dp,
@@ -3592,7 +3569,7 @@ internal fun TabGridSheet(
                                         )
                                         Text(
                                             text = "${profile.name} · $count",
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = BrowserTheme.typography.labelMedium,
                                             color = if (isSelected) primaryTextColor else secondaryTextColor,
                                             fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                                         )
@@ -3617,7 +3594,7 @@ internal fun TabGridSheet(
                             ) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    color = BrowserTheme.colorScheme.surfaceContainerHigh,
                                     modifier = Modifier.size(48.dp),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
@@ -3631,7 +3608,7 @@ internal fun TabGridSheet(
                                 }
                                 Text(
                                     text = if (searchQuery.isNotBlank()) "No tabs match your search" else "No open tabs",
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = BrowserTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Medium,
                                     color = primaryTextColor,
                                 )
@@ -3641,13 +3618,13 @@ internal fun TabGridSheet(
                                     } else {
                                         "Open a new tab to browse the web"
                                     },
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = BrowserTheme.typography.bodySmall,
                                     color = secondaryTextColor,
                                 )
                                 if (searchQuery.isBlank()) {
                                     Surface(
                                         onClick = { onNewTab(filterSpaceId ?: selectedProfileId) },
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = BrowserTheme.shapes.small,
                                         color = browserAccentColor,
                                         modifier = Modifier.heightIn(min = 48.dp),
                                     ) {
@@ -3675,19 +3652,6 @@ internal fun TabGridSheet(
                             gridItems(visibleTabs, key = { it.id }) { tab ->
                                 val isActive = tab.id == activeTabId
 
-                                val dismissState = rememberSwipeToDismissBoxState(
-                                    confirmValueChange = { value ->
-                                        if (value == SwipeToDismissBoxValue.EndToStart ||
-                                            value == SwipeToDismissBoxValue.StartToEnd
-                                        ) {
-                                            onClose(tab.id)
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    },
-                                )
-
                                 val tabHost = remember(tab.url) {
                                     try {
                                         java.net.URI(tab.url).host?.removePrefix("www.").orEmpty()
@@ -3708,12 +3672,26 @@ internal fun TabGridSheet(
                                     try { Color(android.graphics.Color.parseColor(it)) } catch (_: Exception) { browserAccentColor }
                                 } ?: browserAccentColor
 
-                                SwipeToDismissBox(
+                                val dismissState = rememberDismissState(
+                                    confirmStateChange = { value ->
+                                        if (
+                                            value == DismissValue.DismissedToStart ||
+                                            value == DismissValue.DismissedToEnd
+                                        ) {
+                                            onClose(tab.id)
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    },
+                                )
+                                SwipeToDismiss(
                                     state = dismissState,
-                                    backgroundContent = {
+                                    directions = setOf(DismissDirection.EndToStart, DismissDirection.StartToEnd),
+                                    background = {
                                         Surface(
-                                            color = MaterialTheme.colorScheme.errorContainer,
-                                            shape = RoundedCornerShape(8.dp),
+                                            color = BrowserTheme.colorScheme.errorContainer,
+                                            shape = BrowserTheme.shapes.small,
                                             modifier = Modifier.fillMaxSize(),
                                         ) {
                                             Box(
@@ -3723,21 +3701,18 @@ internal fun TabGridSheet(
                                                 Icon(
                                                     Icons.Default.Close,
                                                     "Close tab",
-                                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                    tint = BrowserTheme.colorScheme.onErrorContainer,
                                                 )
                                             }
                                         }
                                     },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(140.dp),
-                                ) {
+                                    dismissContent = {
                                     // Tab card
                                     Surface(
                                         onClick = { onSelect(tab.id) },
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = BrowserTheme.shapes.small,
                                         color = if (isActive) {
-                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                            BrowserTheme.colorScheme.surfaceContainerHigh
                                         } else {
                                             cardBg
                                         },
@@ -3760,7 +3735,7 @@ internal fun TabGridSheet(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .background(
-                                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                                        BrowserTheme.colorScheme.surfaceContainerHigh
                                                     )
                                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3774,7 +3749,7 @@ internal fun TabGridSheet(
 
                                                 Text(
                                                     text = tab.title?.takeIf { it.isNotBlank() } ?: tabHost,
-                                                    style = MaterialTheme.typography.labelMedium,
+                                                    style = BrowserTheme.typography.labelMedium,
                                                     fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
                                                     color = primaryTextColor,
                                                     maxLines = 2,
@@ -3810,7 +3785,7 @@ internal fun TabGridSheet(
                                                 ) {
                                                     Surface(
                                                         shape = CircleShape,
-                                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        color = BrowserTheme.colorScheme.surfaceContainerHigh,
                                                         modifier = Modifier.size(48.dp),
                                                     ) {
                                                         Box(contentAlignment = Alignment.Center) {
@@ -3825,14 +3800,14 @@ internal fun TabGridSheet(
                                                     Column(modifier = Modifier.weight(1f)) {
                                                         Text(
                                                             text = tabHost,
-                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            style = BrowserTheme.typography.bodyMedium,
                                                             color = primaryTextColor,
                                                             maxLines = 2,
                                                             overflow = TextOverflow.Ellipsis,
                                                         )
                                                         Text(
                                                             text = tab.url,
-                                                            style = MaterialTheme.typography.labelSmall,
+                                                            style = BrowserTheme.typography.labelSmall,
                                                             color = secondaryTextColor,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis,
@@ -3848,7 +3823,11 @@ internal fun TabGridSheet(
                                                             )
                                                         }
                                                     }
-                                                }
+                                                    },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(140.dp),
+                                                )
                                             }
 
                                             Row(
@@ -3870,7 +3849,7 @@ internal fun TabGridSheet(
                                                         )
                                                         Text(
                                                             text = tabSpace.name,
-                                                            style = MaterialTheme.typography.labelSmall,
+                                                            style = BrowserTheme.typography.labelSmall,
                                                             color = secondaryTextColor,
                                                         )
                                                     }
@@ -3895,7 +3874,7 @@ internal fun TabGridSheet(
                         onClick = { onNewTab(filterSpaceId ?: selectedProfileId) },
                         icon = { Icon(Icons.Default.Add, contentDescription = null) },
                         text = { Text("New tab") },
-                        containerColor = browserAccentColor,
+                        backgroundColor = browserAccentColor,
                     )
                     IconButton(onClick = onOpenBrowserMenu) {
                         Icon(Icons.Default.MoreVert, contentDescription = "Browser menu")
@@ -3917,8 +3896,8 @@ internal fun TabGridSheet(
                         onCloseAll(filterSpaceId)
                         showCloseAllConfirm = false
                     },
-                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
+                    colors = androidx.compose.material.ButtonDefaults.textButtonColors(
+                        contentColor = BrowserTheme.colorScheme.error,
                     ),
                 ) {
                     Text("Close all")
@@ -3945,8 +3924,8 @@ private fun BrowserTabStrip(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = BrowserTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, BrowserTheme.colorScheme.outlineVariant),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -3976,10 +3955,10 @@ private fun BrowserTabStrip(
 
                 Surface(
                     onClick = { onSelectTab(tab.id) },
-                    shape = RoundedCornerShape(8.dp),
+                    shape = BrowserTheme.shapes.small,
                     color = if (isActive) {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    } else MaterialTheme.colorScheme.surface,
+                        BrowserTheme.colorScheme.surfaceContainerHigh
+                    } else BrowserTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, Color.Transparent),
                     modifier = Modifier
                         .widthIn(min = 144.dp, max = 220.dp)
@@ -3998,17 +3977,17 @@ private fun BrowserTabStrip(
                             Icon(
                                 imageVector = Icons.Default.Language,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = BrowserTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
                                 text = tab.title?.takeIf { it.isNotBlank() } ?: tabHost,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = BrowserTheme.typography.labelMedium,
                                 fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
                                 color = if (isActive) {
-                                    MaterialTheme.colorScheme.onSurface
+                                    BrowserTheme.colorScheme.onSurface
                                 } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                    BrowserTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -4021,7 +4000,7 @@ private fun BrowserTabStrip(
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Close ${tab.title?.takeIf(String::isNotBlank) ?: tabHost} tab",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = BrowserTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
@@ -4038,16 +4017,16 @@ private fun BrowserTabStrip(
 
             Surface(
                 onClick = onNewTab,
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = BrowserTheme.shapes.small,
+                color = BrowserTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, BrowserTheme.colorScheme.outlineVariant),
                 modifier = Modifier.size(48.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.Add,
                         contentDescription = "New tab",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -4087,12 +4066,12 @@ private fun ExtensionsDialog(
             ) {
                 Text(
                     "Search Mozilla's Firefox Add-ons catalog to install signed extensions, or install an XPI file. FetchX asks before granting requested permissions; private-browsing access is never granted. uBlock Origin is bundled with FetchX and installed automatically when the browser starts.",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = BrowserTheme.typography.bodySmall,
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
                 Text(
                     "Firefox Add-ons",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = BrowserTheme.typography.titleSmall,
                     modifier = Modifier.padding(top = 4.dp),
                 )
                 Row(
@@ -4117,8 +4096,8 @@ private fun ExtensionsDialog(
                 firefoxAddonsState.error?.let { error ->
                     Text(
                         text = error,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
+                        color = BrowserTheme.colorScheme.error,
+                        style = BrowserTheme.typography.bodySmall,
                         modifier = Modifier.padding(vertical = 4.dp),
                     )
                 }
@@ -4128,7 +4107,7 @@ private fun ExtensionsDialog(
                     firefoxAddonsState.query.isNotBlank() &&
                     firefoxAddonsState.results.isEmpty()
                 ) {
-                    Text("No compatible add-ons found.", style = MaterialTheme.typography.bodySmall)
+                    Text("No compatible add-ons found.", style = BrowserTheme.typography.bodySmall)
                 }
                 firefoxAddonsState.results.forEach { addon ->
                     Row(
@@ -4138,19 +4117,19 @@ private fun ExtensionsDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = addon.name,
-                                style = MaterialTheme.typography.titleSmall,
+                                style = BrowserTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = "Version ${addon.version}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = BrowserTheme.typography.bodySmall,
+                                color = BrowserTheme.colorScheme.onSurfaceVariant,
                             )
                             if (addon.summary.isNotBlank()) {
                                 Text(
                                     text = addon.summary,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = BrowserTheme.typography.bodySmall,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -4174,8 +4153,8 @@ private fun ExtensionsDialog(
                 state.error?.let { error ->
                     Text(
                         text = error,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
+                        color = BrowserTheme.colorScheme.error,
+                        style = BrowserTheme.typography.bodySmall,
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
                 }
@@ -4183,14 +4162,14 @@ private fun ExtensionsDialog(
                     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                         Text(
                             text = extension.metadata.name,
-                            style = MaterialTheme.typography.titleSmall,
+                            style = BrowserTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "Version ${extension.metadata.version} \u00b7 ${extension.state.name.lowercase()}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = BrowserTheme.typography.bodySmall,
+                            color = BrowserTheme.colorScheme.onSurfaceVariant,
                         )
                         if (extension.requestedPermissions.isNotEmpty()) {
                             Text(
@@ -4199,13 +4178,13 @@ private fun ExtensionsDialog(
                                 } else {
                                     "${extension.requestedPermissions.size} permission request(s) are not granted by FetchX."
                                 },
-                                style = MaterialTheme.typography.bodySmall,
+                                style = BrowserTheme.typography.bodySmall,
                             )
                         }
                         if (extension.id.value == UBLOCK_ORIGIN_EXTENSION_ID) {
                             Text(
                                 "Manage this extension in Ad blocking settings.",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = BrowserTheme.typography.bodySmall,
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4225,8 +4204,8 @@ private fun ExtensionsDialog(
                             if (extension.source == ExtensionSource.BUILT_IN) {
                                 Text(
                                     text = " \u00b7 Built in",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = BrowserTheme.typography.bodySmall,
+                                    color = BrowserTheme.colorScheme.onSurfaceVariant,
                                 )
                             } else {
                                 TextButton(
@@ -4311,11 +4290,11 @@ private fun ExtensionPermissionDialog(
                 (request.permissions.map { "Permission: $it" } +
                     request.origins.map { "Site access: $it" } +
                     request.dataCollectionPermissions.map { "Data collection: $it" }).forEach { item ->
-                    Text("- $item", style = MaterialTheme.typography.bodySmall)
+                    Text("- $item", style = BrowserTheme.typography.bodySmall)
                 }
                 Text(
                     "Approving grants these requested permissions and allows the listed data collection. Access to private browsing remains off.",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = BrowserTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
@@ -4356,14 +4335,14 @@ private fun ProfileSwitcherDialog(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = MaterialTheme.shapes.small,
+                            color = BrowserTheme.colorScheme.primaryContainer,
+                            shape = BrowserTheme.shapes.small,
                             modifier = Modifier.size(32.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
                                     text = profile.name.firstOrNull()?.uppercase() ?: "P",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    style = BrowserTheme.typography.labelLarge,
                                 )
                             }
                         }
@@ -4375,15 +4354,15 @@ private fun ProfileSwitcherDialog(
                             Text(profile.name)
                             Text(
                                 text = profile.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = BrowserTheme.typography.bodySmall,
+                                color = BrowserTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         if (isSelected) {
                             Text(
                                 text = "Active",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                                style = BrowserTheme.typography.labelMedium,
+                                color = BrowserTheme.colorScheme.primary,
                             )
                         }
                     }
@@ -4424,9 +4403,9 @@ private fun BrowserSettingsDialog(
                 .fillMaxSize()
                 .padding(horizontal = 12.dp, vertical = 24.dp)
                 .widthIn(max = 640.dp),
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = BrowserTheme.shapes.extraLarge,
+            color = BrowserTheme.colorScheme.surface,
+            contentColor = BrowserTheme.colorScheme.onSurface,
         ) {
             Column(
                 modifier = Modifier
@@ -4441,7 +4420,7 @@ private fun BrowserSettingsDialog(
                 ) {
                     Text(
                         text = "Settings",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = BrowserTheme.typography.headlineSmall,
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(onClick = onDismiss) {
@@ -4549,7 +4528,7 @@ private fun BrowserUpdatesDialog(
                 Text(
                     "yt-dlp and native media processing are delivered with FetchX. " +
                         "Engine bundle updates are installed as browser updates.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = BrowserTheme.typography.bodyMedium,
                 )
             }
         },
@@ -4597,11 +4576,11 @@ private fun SettingsSection(
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
+            style = BrowserTheme.typography.titleSmall,
+            color = BrowserTheme.colorScheme.primary,
             modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
         )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        HorizontalDivider(color = BrowserTheme.colorScheme.outlineVariant)
         content()
     }
 }
@@ -4614,7 +4593,7 @@ private fun SettingsActionRow(
 ) {
     Surface(
         onClick = onClick,
-        color = MaterialTheme.colorScheme.surface,
+        color = BrowserTheme.colorScheme.surface,
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp),
@@ -4623,11 +4602,11 @@ private fun SettingsActionRow(
             modifier = Modifier.padding(vertical = 8.dp),
             verticalArrangement = Arrangement.Center,
         ) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(title, style = BrowserTheme.typography.bodyLarge)
             Text(
                 subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = BrowserTheme.typography.bodySmall,
+                color = BrowserTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -4656,7 +4635,7 @@ private fun AdBlockingSettingsDialog(
             ) {
                 Text(
                     "These controls are independent. uBlock Origin is bundled with FetchX and installed automatically when the browser starts.",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = BrowserTheme.typography.bodySmall,
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
                 PrivacySwitchRow(
@@ -4693,11 +4672,11 @@ private fun AdBlockingSettingsDialog(
                         } else {
                             "Bundled uBlock Origin is not available."
                         },
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = BrowserTheme.typography.bodyMedium,
                         color = if (extensionManagerState.error != null) {
-                            MaterialTheme.colorScheme.error
+                            BrowserTheme.colorScheme.error
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            BrowserTheme.colorScheme.onSurfaceVariant
                         },
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
@@ -4705,8 +4684,8 @@ private fun AdBlockingSettingsDialog(
                 extensionManagerState.error?.let { error ->
                     Text(
                         error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        style = BrowserTheme.typography.bodySmall,
+                        color = BrowserTheme.colorScheme.error,
                     )
                 }
             }
@@ -4737,7 +4716,7 @@ private fun PrivacySettingsDialog(
             ) {
                 Text(
                     "These browser-wide privacy settings apply to all tabs. Reload open pages after changing them.",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = BrowserTheme.typography.bodySmall,
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
                 PrivacySwitchRow(
@@ -4787,11 +4766,11 @@ private fun PrivacySwitchRow(
             .padding(vertical = 6.dp),
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(title, style = BrowserTheme.typography.bodyMedium)
             Text(
                 description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = BrowserTheme.typography.bodySmall,
+                color = BrowserTheme.colorScheme.onSurfaceVariant,
             )
         }
         Switch(
@@ -4816,9 +4795,9 @@ private fun VideoDownloadBanner(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = BrowserTheme.shapes.small,
+        color = BrowserTheme.colorScheme.secondaryContainer,
+        border = BorderStroke(1.dp, BrowserTheme.colorScheme.outlineVariant),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -4827,15 +4806,15 @@ private fun VideoDownloadBanner(
         ) {
             // Video icon in accent circle
             Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                shape = BrowserTheme.shapes.small,
+                color = BrowserTheme.colorScheme.primary.copy(alpha = 0.15f),
                 modifier = Modifier.size(40.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         Icons.Default.OndemandVideo,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = BrowserTheme.colorScheme.primary,
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -4844,23 +4823,23 @@ private fun VideoDownloadBanner(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     "Video detected",
-                    style = MaterialTheme.typography.labelMedium.copy(
+                    style = BrowserTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.Medium,
                     ),
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    color = BrowserTheme.colorScheme.onSecondaryContainer,
                 )
                 Text(
                     video.suggestedFilename,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = BrowserTheme.typography.bodySmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    color = BrowserTheme.colorScheme.onSecondaryContainer,
                 )
                 if (extraCount > 0) {
                     Text(
                         "+$extraCount more",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        style = BrowserTheme.typography.labelSmall,
+                        color = BrowserTheme.colorScheme.onSecondaryContainer,
                     )
                 }
             }
@@ -4868,15 +4847,15 @@ private fun VideoDownloadBanner(
             // Download pill button
             Surface(
                 onClick = onDownload,
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primary,
+                shape = BrowserTheme.shapes.small,
+                color = BrowserTheme.colorScheme.primary,
             ) {
                 Text(
                     "Download",
-                    style = MaterialTheme.typography.labelMedium.copy(
+                    style = BrowserTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.Medium,
                     ),
-                    color = MaterialTheme.colorScheme.onPrimary,
+                    color = BrowserTheme.colorScheme.onPrimary,
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -4890,7 +4869,7 @@ private fun VideoDownloadBanner(
                 Icon(
                     Icons.Default.Close,
                     contentDescription = "Dismiss video download banner",
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    tint = BrowserTheme.colorScheme.onSecondaryContainer,
                 )
             }
         }

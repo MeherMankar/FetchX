@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -33,15 +32,12 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Switch
+import androidx.compose.material.Icon
+import androidx.compose.material.IconButton
+import androidx.compose.material.OutlinedTextField
+import androidx.compose.material.Text
+import androidx.compose.material.TextButton
+import androidx.compose.material.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,7 +85,7 @@ internal fun BrowserBookmarksScreen(
     ) {
         Surface(
             modifier = Modifier.fillMaxSize().widthIn(max = 840.dp),
-            color = MaterialTheme.colorScheme.background,
+            color = BrowserTheme.colorScheme.background,
         ) {
             Column(
                 modifier = Modifier
@@ -192,8 +188,8 @@ private fun BookmarkRow(
     onDelete: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = BrowserTheme.shapes.medium,
+        color = BrowserTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
@@ -210,15 +206,15 @@ private fun BookmarkRow(
             ) {
                 Text(
                     text = bookmark.title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = BrowserTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = bookmark.url,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = BrowserTheme.typography.bodySmall,
+                    color = BrowserTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -259,17 +255,17 @@ private fun BookmarkEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Column {
-                    Text("URL", style = MaterialTheme.typography.labelMedium)
+                    Text("URL", style = BrowserTheme.typography.labelMedium)
                     Text(
                         text = bookmark.url,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = BrowserTheme.typography.bodyMedium,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                     Text(
                         text = "The saved URL is preserved; URL editing is not supported.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = BrowserTheme.typography.bodySmall,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
@@ -311,7 +307,7 @@ internal fun BrowserHistoryScreen(
     ) {
         Surface(
             modifier = Modifier.fillMaxSize().widthIn(max = 840.dp),
-            color = MaterialTheme.colorScheme.background,
+            color = BrowserTheme.colorScheme.background,
         ) {
             Column(
                 modifier = Modifier
@@ -369,8 +365,8 @@ internal fun BrowserHistoryScreen(
                             item(key = "history-date-$date") {
                                 Text(
                                     text = historyDateLabel(date),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    style = BrowserTheme.typography.titleSmall,
+                                    color = BrowserTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                                 )
@@ -431,21 +427,21 @@ private fun HistoryRow(
         ) {
             Text(
                 text = entry.title?.takeIf(String::isNotBlank) ?: entry.url,
-                style = MaterialTheme.typography.bodyLarge,
+                style = BrowserTheme.typography.bodyLarge,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = entry.url,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = BrowserTheme.typography.bodySmall,
+                color = BrowserTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = formatHistoryTime(entry.timestampMs),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = BrowserTheme.typography.labelSmall,
+                color = BrowserTheme.colorScheme.onSurfaceVariant,
             )
         }
         IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
@@ -472,7 +468,7 @@ private fun LibraryScreenHeader(
         }
         Text(
             text = title,
-            style = MaterialTheme.typography.titleLarge,
+            style = BrowserTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
@@ -498,18 +494,18 @@ private fun LibraryEmptyState(
         ) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.secondaryContainer,
+                color = BrowserTheme.colorScheme.secondaryContainer,
                 modifier = Modifier.size(64.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     icon()
                 }
             }
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(title, style = BrowserTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
                 message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = BrowserTheme.typography.bodyMedium,
+                color = BrowserTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -544,47 +540,47 @@ internal fun SitePrivacyDialog(
                         },
                         contentDescription = null,
                         tint = when (connectionStatus) {
-                            SiteConnectionStatus.HTTPS -> MaterialTheme.colorScheme.primary
-                            SiteConnectionStatus.HTTP -> MaterialTheme.colorScheme.error
-                            SiteConnectionStatus.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
+                            SiteConnectionStatus.HTTPS -> BrowserTheme.colorScheme.primary
+                            SiteConnectionStatus.HTTP -> BrowserTheme.colorScheme.error
+                            SiteConnectionStatus.UNKNOWN -> BrowserTheme.colorScheme.onSurfaceVariant
                         },
                         modifier = Modifier.size(22.dp),
                     )
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text("Connection", style = MaterialTheme.typography.labelMedium)
+                        Text("Connection", style = BrowserTheme.typography.labelMedium)
                         Text(
                             when (connectionStatus) {
                                 SiteConnectionStatus.HTTPS -> "HTTPS connection"
                                 SiteConnectionStatus.HTTP -> "HTTP connection — not encrypted"
                                 SiteConnectionStatus.UNKNOWN -> "Connection status unavailable"
                             },
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = BrowserTheme.typography.bodyMedium,
                         )
                     }
                 }
                 if (connectionStatus == SiteConnectionStatus.HTTPS) {
                     Text(
                         "This view reports the URL scheme only; certificate details are not exposed here.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = BrowserTheme.typography.bodySmall,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Column {
-                    Text("Website permission requests", style = MaterialTheme.typography.labelMedium)
-                    Text("Prompt before access", style = MaterialTheme.typography.bodyMedium)
+                    Text("Website permission requests", style = BrowserTheme.typography.labelMedium)
+                    Text("Prompt before access", style = BrowserTheme.typography.bodyMedium)
                     Text(
                         "Supported requests are sent to GeckoView after your choice. Saved site decisions cannot be edited here.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = BrowserTheme.typography.bodySmall,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("GeckoView tracking protection", style = MaterialTheme.typography.labelMedium)
+                        Text("GeckoView tracking protection", style = BrowserTheme.typography.labelMedium)
                         Text(
                             if (trackerProtectionEnabled) "Enabled for all tabs" else "Disabled for all tabs",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = BrowserTheme.typography.bodyMedium,
                         )
                     }
                     Switch(
@@ -598,17 +594,17 @@ internal fun SitePrivacyDialog(
                 }
                 Text(
                     "Blocked requests observed in this tab during this session: $blockedRequests",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = BrowserTheme.typography.bodySmall,
+                    color = BrowserTheme.colorScheme.onSurfaceVariant,
                 )
                 if (blockedHosts.isNotEmpty()) {
-                    Text("Observed blocked hosts", style = MaterialTheme.typography.labelMedium)
+                    Text("Observed blocked hosts", style = BrowserTheme.typography.labelMedium)
                     LazyColumn(modifier = Modifier.heightIn(max = 120.dp)) {
                         items(blockedHosts) { host ->
                             Text(
                                 text = host,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = BrowserTheme.typography.bodySmall,
+                                color = BrowserTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 2.dp),
                             )
                         }
@@ -643,8 +639,8 @@ internal fun SitePermissionPromptDialog(
                             .fillMaxWidth()
                             .heightIn(max = 400.dp)
                             .verticalScroll(rememberScrollState()),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = BrowserTheme.typography.bodySmall,
+                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

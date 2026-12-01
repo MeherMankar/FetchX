@@ -1,6 +1,5 @@
 package dev.fetchx.browser
 
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsNotSelected
@@ -139,7 +138,7 @@ class TabGridSheetInstrumentedTest {
     ) {
         composeRule.setContent {
             val currentTabs = tabs.value
-            MaterialTheme {
+            FetchXBrowserTheme {
                 TabGridSheet(
                     tabs = currentTabs,
                     activeTabId = activeTabId,

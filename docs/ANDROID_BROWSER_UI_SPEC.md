@@ -1,9 +1,8 @@
 # FetchX Android Browser UI/UX Specification
 
-Status: research and design specification only  
-Scope: Compose/browser presentation and interaction design  
-Out of scope: browser/session architecture, Rust, bridge, download engine behavior, and
-implementation code
+Status: implementation baseline for the Android browser presentation
+Scope: Compose/browser presentation and interaction design
+Out of scope: browser/session architecture, Rust, bridge, and download engine behavior
 
 ## 1. Executive Summary
 
@@ -173,6 +172,12 @@ Firefox, Samsung Internet, or Brave:
 
 The existing profile accent and theme seed should drive these colors instead of adding
 component-specific hard-coded palettes.
+
+The browser presentation uses a small FetchX-owned design layer built on the open-source
+Jetpack Compose Material library (Material 2, Apache-2.0), not Material 3. Shared browser
+colors, typography, shapes, surfaces, dialogs, text fields, progress indicators, and sheets
+are defined in `BrowserDesignSystem.kt`; GeckoView and the existing browser state/actions
+remain unchanged.
 
 ## 6. Main Browser Screen
 

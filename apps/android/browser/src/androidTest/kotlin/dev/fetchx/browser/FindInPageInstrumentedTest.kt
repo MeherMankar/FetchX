@@ -1,6 +1,5 @@
 package dev.fetchx.browser
 
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsEnabled
@@ -27,7 +26,7 @@ class FindInPageInstrumentedTest {
         var query = ""
 
         composeRule.setContent {
-            MaterialTheme {
+            FetchXBrowserTheme {
                 FindInPagePanel(
                     state = FindInPageState("tab-1", "https://example.com"),
                     focusRequester = FocusRequester(),
@@ -58,7 +57,7 @@ class FindInPageInstrumentedTest {
         )
 
         composeRule.setContent {
-            MaterialTheme {
+            FetchXBrowserTheme {
                 FindInPagePanel(
                     state = state.value,
                     focusRequester = FocusRequester(),
@@ -83,7 +82,7 @@ class FindInPageInstrumentedTest {
         var nextCalls = 0
 
         composeRule.setContent {
-            MaterialTheme {
+            FetchXBrowserTheme {
                 FindInPagePanel(
                     state = FindInPageState(
                         tabId = "tab-1",
@@ -116,7 +115,7 @@ class FindInPageInstrumentedTest {
         var nextCalls = 0
 
         composeRule.setContent {
-            MaterialTheme {
+            FetchXBrowserTheme {
                 FindInPagePanel(
                     state = FindInPageState(
                         tabId = "tab-1",
@@ -147,7 +146,7 @@ class FindInPageInstrumentedTest {
     @Test
     fun zeroMatchesAndEmptyQueryDisableNavigation() {
         composeRule.setContent {
-            MaterialTheme {
+            FetchXBrowserTheme {
                 FindInPagePanel(
                     state = FindInPageState(
                         tabId = "tab-1",
@@ -169,7 +168,7 @@ class FindInPageInstrumentedTest {
         composeRule.onNodeWithContentDescription("Next match").assertIsNotEnabled()
 
         composeRule.setContent {
-            MaterialTheme {
+            FetchXBrowserTheme {
                 FindInPagePanel(
                     state = FindInPageState(
                         tabId = "tab-1",
@@ -207,7 +206,7 @@ class FindInPageInstrumentedTest {
         var closeCalls = 0
 
         composeRule.setContent {
-            MaterialTheme {
+            FetchXBrowserTheme {
                 FindInPagePanel(
                     state = state.value,
                     focusRequester = FocusRequester(),

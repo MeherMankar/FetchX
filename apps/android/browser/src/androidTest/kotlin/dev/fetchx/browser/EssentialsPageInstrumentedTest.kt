@@ -1,6 +1,5 @@
 package dev.fetchx.browser
 
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -25,7 +24,7 @@ class EssentialsPageInstrumentedTest {
         var openedUrl: String? = null
 
         composeRule.setContent {
-            MaterialTheme {
+            FetchXBrowserTheme {
                 EssentialsPage(
                     recentEntries = listOf(
                         Essential(

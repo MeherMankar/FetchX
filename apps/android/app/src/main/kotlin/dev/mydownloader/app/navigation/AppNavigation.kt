@@ -47,6 +47,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.NavHostController
 import dev.fetchx.downloads.storage.StorageManager
 import dev.fetchx.bridge.BridgeInitializer
+import dev.fetchx.browser.FetchXBrowserTheme
 import dev.fetchx.browser.BrowserScreen
 import dev.fetchx.core.download.NoOpDownloadRepository
 import dev.fetchx.downloads.ui.DownloadsScreen
@@ -64,7 +65,7 @@ import java.io.File
 
 private const val BROWSER_DATA_PREFERENCES_FILE = "fetchx_browser_data"
 private const val BROWSER_THEME_SEED_KEY = "browser_theme_seed"
-private const val DEFAULT_BROWSER_THEME_SEED = 0xFF8ECAE6L
+private const val DEFAULT_BROWSER_THEME_SEED = 0xFF2A6F8BL
 
 /**
  * Root NavHost for the FetchX application.
@@ -136,8 +137,6 @@ fun AppNavigation(initialUrl: String? = null, pendingIntentUrl: androidx.compose
         if (appAccentColor != AppPreferences.ACCENT_DEFAULT) Color(appAccentColor)
         else Color(browserThemeSeed)
     }
-    val seedColor = remember(browserThemeSeed) { Color(browserThemeSeed) }
-
     val coroutineScope = rememberCoroutineScope()
 
     // ── Clipboard monitor ──────────────────────────────────────────────────
@@ -377,7 +376,7 @@ fun AppNavigation(initialUrl: String? = null, pendingIntentUrl: androidx.compose
                 }
             }
             composable(Screen.Browser.route) {
-                FetchXTheme(seedColor = seedColor) {
+                FetchXBrowserTheme(seedColor = browserThemeSeed) {
                     BrowserScreen(
                         themeSeedColor = browserThemeSeed,
                         homeRequest = homeRequest,

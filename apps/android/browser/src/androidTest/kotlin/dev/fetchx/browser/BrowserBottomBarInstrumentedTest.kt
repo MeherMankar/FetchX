@@ -1,6 +1,5 @@
 package dev.fetchx.browser
 
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -17,7 +16,7 @@ class BrowserBottomBarInstrumentedTest {
     @Test
     fun bottomBarKeepsFivePrimaryBrowserActions() {
         composeRule.setContent {
-            MaterialTheme {
+            FetchXBrowserTheme {
                 BrowserBottomBar(
                     canGoBack = false,
                     tabCount = 1,
@@ -44,7 +43,7 @@ class BrowserBottomBarInstrumentedTest {
         val tabCount = mutableStateOf(1)
 
         composeRule.setContent {
-            MaterialTheme {
+            FetchXBrowserTheme {
                 BrowserBottomBar(
                     canGoBack = false,
                     tabCount = tabCount.value,
