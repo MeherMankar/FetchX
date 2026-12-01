@@ -3859,7 +3859,6 @@ internal fun TabGridSheet(
                             }
                         }
                     }
-                }
 
                 Row(
                     modifier = Modifier
