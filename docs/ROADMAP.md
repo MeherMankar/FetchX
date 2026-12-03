@@ -1921,6 +1921,11 @@ all platform/crash scenarios are live validated.
 **Current status: PARTIAL — DEFERRED VERIFICATION.** Retry diagnostics,
 injected filesystem-failure cases, missing-partial recovery, retry
 cancellation/pause behavior, and a subprocess crash-recovery harness pass.
+Recovery transitions now compare against the observed persisted status, so a
+stale startup snapshot cannot requeue a download that has since advanced. If a
+second recovery already moved the item to `Queued`, the caller uses that
+persisted state instead of failing; focused core tests cover concurrent recovery
+and each recoverable lifecycle status.
 The downloader library suite passed
 (270 passed, 3 ignored), including killing and recovering an isolated
 downloader test process; this does not validate recovery of the FetchX Windows

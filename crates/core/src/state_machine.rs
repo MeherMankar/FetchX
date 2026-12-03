@@ -90,7 +90,7 @@ where
         id: DownloadId,
         to: DownloadStatus,
     ) -> Result<DownloadItem, StateMachineError> {
-        self.transition_inner(id, to, None).await
+        self.transition_inner(id, to, None, None).await
     }
 
     /// Transitions a download and atomically records its failure diagnostic.
@@ -100,13 +100,16 @@ where
         to: DownloadStatus,
         error: fetchx_models::DownloadError,
     ) -> Result<DownloadItem, StateMachineError> {
-        self.transition_inner(id, to, Some(error)).await
+        self.transition_inner(id, to, Some(error), None).await
     }
 
     /// Recovers a process-interrupted download whose former worker no longer exists.
     ///
-    /// Only `Preparing` and `Downloading` items are requeued. Their filesystem
-    /// partials are left untouched for the downloader's existing resume logic.
+    /// Interrupted `Preparing`, `Downloading`, `MetadataAcquiring`, `Recovering`,
+    /// and `Seeding` items are requeued. Their filesystem partials are left
+    /// untouched for the downloader's existing resume logic. Concurrent recovery
+    /// is safe: if another caller has already requeued the item, its current
+    /// queued state is returned.
     pub async fn recover_interrupted(
         &self,
         id: DownloadId,
@@ -114,8 +117,9 @@ where
         let Some(item) = self.repository.get(id).await? else {
             return Err(StateMachineError::NotFound(id));
         };
+        let status = item.status();
         if !matches!(
-            item.status(),
+            status,
             DownloadStatus::Preparing
                 | DownloadStatus::Downloading
                 | DownloadStatus::MetadataAcquiring
@@ -124,10 +128,55 @@ where
         ) {
             return Ok(None);
         }
-        if item.status() == DownloadStatus::Seeding {
-            self.transition(id, DownloadStatus::Recovering).await?;
+
+        let status = if status == DownloadStatus::Seeding {
+            match self
+                .transition_from(id, DownloadStatus::Seeding, DownloadStatus::Recovering)
+                .await
+            {
+                Ok(_) => DownloadStatus::Recovering,
+                Err(error) if is_concurrent_transition(&error) => {
+                    let Some(current) = self.repository.get(id).await? else {
+                        return Err(StateMachineError::NotFound(id));
+                    };
+                    match current.status() {
+                        DownloadStatus::Recovering => DownloadStatus::Recovering,
+                        DownloadStatus::Queued => return Ok(Some(current)),
+                        _ => return Ok(None),
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            status
+        };
+
+        match self
+            .transition_from(id, status, DownloadStatus::Queued)
+            .await
+        {
+            Ok(recovered) => Ok(Some(recovered)),
+            Err(error) if is_concurrent_transition(&error) => {
+                let Some(current) = self.repository.get(id).await? else {
+                    return Err(StateMachineError::NotFound(id));
+                };
+                if current.status() == DownloadStatus::Queued {
+                    Ok(Some(current))
+                } else {
+                    Ok(None)
+                }
+            }
+            Err(error) => Err(error),
         }
-        self.transition(id, DownloadStatus::Queued).await.map(Some)
+    }
+
+    async fn transition_from(
+        &self,
+        id: DownloadId,
+        from: DownloadStatus,
+        to: DownloadStatus,
+    ) -> Result<DownloadItem, StateMachineError> {
+        self.transition_inner(id, to, None, Some(from)).await
     }
 
     async fn transition_inner(
@@ -135,6 +184,7 @@ where
         id: DownloadId,
         to: DownloadStatus,
         error: Option<fetchx_models::DownloadError>,
+        expected_from: Option<DownloadStatus>,
     ) -> Result<DownloadItem, StateMachineError> {
         let operation_id = Uuid::new_v4().to_string();
         let mut item = self
@@ -143,6 +193,15 @@ where
             .await?
             .ok_or(StateMachineError::NotFound(id))?;
         let from = item.status();
+        if let Some(expected) = expected_from
+            && from != expected
+        {
+            return Err(StateMachineError::ConcurrentTransition {
+                from: expected,
+                to,
+                actual: from,
+            });
+        }
         validate_transition(from, to)?;
 
         let updated_at = Timestamp::now()?.max(item.updated_at());
@@ -231,6 +290,10 @@ where
             }),
         }
     }
+}
+
+fn is_concurrent_transition(error: &StateMachineError) -> bool {
+    matches!(error, StateMachineError::ConcurrentTransition { .. })
 }
 
 #[derive(Debug, Error)]
@@ -481,6 +544,65 @@ mod tests {
                 .status(),
             DownloadStatus::Queued
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn concurrent_recovery_requeues_interrupted_download_once() -> Result<(), Box<dyn Error>>
+    {
+        let database = Database::connect("sqlite::memory:").await?;
+        let repository = database.downloads();
+        let state_machine = DownloadStateMachine::new(repository.clone());
+        let seeding = item(DownloadStatus::Seeding)?;
+        let id = seeding.id();
+        repository.create(&seeding).await?;
+
+        let (first, second) = tokio::join!(
+            state_machine.recover_interrupted(id),
+            state_machine.recover_interrupted(id)
+        );
+        let first = first?;
+        let second = second?;
+        assert!(
+            first.is_some() || second.is_some(),
+            "at least one concurrent caller must recover the interrupted item"
+        );
+
+        assert_eq!(
+            repository
+                .get(id)
+                .await?
+                .ok_or("download not found")?
+                .status(),
+            DownloadStatus::Queued
+        );
+        assert!(state_machine.recover_interrupted(id).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recovery_requeues_each_interrupted_lifecycle_status() -> Result<(), Box<dyn Error>> {
+        let database = Database::connect("sqlite::memory:").await?;
+        let repository = database.downloads();
+        let state_machine = DownloadStateMachine::new(repository.clone());
+
+        for status in [
+            DownloadStatus::Preparing,
+            DownloadStatus::Downloading,
+            DownloadStatus::MetadataAcquiring,
+            DownloadStatus::Recovering,
+            DownloadStatus::Seeding,
+        ] {
+            let interrupted = item(status)?;
+            let id = interrupted.id();
+            repository.create(&interrupted).await?;
+
+            let recovered = state_machine
+                .recover_interrupted(id)
+                .await?
+                .ok_or("interrupted download was not requeued")?;
+            assert_eq!(recovered.status(), DownloadStatus::Queued);
+        }
         Ok(())
     }
 
