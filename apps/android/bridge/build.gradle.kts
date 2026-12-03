@@ -94,6 +94,14 @@ android {
     }
 }
 
+providers.gradleProperty("phase30TestJniLibs").orNull?.let { testJniLibs ->
+    val testJniLibsDirectory = file(testJniLibs)
+    require(testJniLibsDirectory.isDirectory) {
+        "phase30TestJniLibs must point to a built test-only JNI library directory."
+    }
+    android.sourceSets.getByName("debug").jniLibs.srcDir(testJniLibsDirectory)
+}
+
 androidComponents {
     onVariants { variant ->
         variant.sources.kotlin?.addGeneratedSourceDirectory(

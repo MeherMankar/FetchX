@@ -15,6 +15,7 @@ required-features = ["uniffi-cli"]
 
 [features]
 uniffi-cli = ["uniffi/cli"]
+phase30-android-test-local-http = ["fetchx-downloader/phase28-benchmark-local-http"]
 [dependencies]
 fetchx-core-services = { path = "../core-services" }
 fetchx-core          = { path = "../core" }

@@ -2003,6 +2003,22 @@ Earlier Android lifecycle evidence in Phase 20W.4 covers DirectHTTP
 pause/resume/cancel and force-stop persistence; it does not establish automatic
 recovery of an active worker after process death.
 
+A host-driven Android instrumentation harness for that gap is now available at
+[`scripts/android/phase30-download-recovery.ps1`](../scripts/android/phase30-download-recovery.ps1).
+Run it from the repository root with
+`.\scripts\android\phase30-download-recovery.ps1 -Serial <device-serial>`.
+It prepares a partial localhost HTTP transfer, force-stops and relaunches the
+isolated `phase30Test` app, then checks the resumed Range offset, completed
+payload, and SHA-256. The harness has not yet been run on a device. In this
+environment, native bridge assembly stopped in `rquickjs-sys` bindgen because
+the selected Windows clang could not find `stdbool.h`; the Gradle APK attempt
+was independently blocked by `java.util.zip.ZipException: zip file is empty`,
+and `adb devices -l` reported no connected target. Therefore the Android
+recovery gap remains unverified.
+Its loopback exception is forwarded only through the dedicated Android test
+bridge feature and a temporary JNI directory for the debug-derived test build;
+the release bridge keeps the existing private-address checks.
+
 The CoreServices-level DirectHTTP process-restart regression is now covered by
 the test above. Remaining validation gaps include Windows-app and
 Android-active-worker recovery, remote/RPC completion, real filesystem
