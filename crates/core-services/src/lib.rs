@@ -3918,7 +3918,7 @@ mod tests {
         }
     }
 
-    async fn run_queue_recovery_worker() -> Result<(), Box<dyn std::error::Error>> {
+    async fn run_queue_recovery_worker() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let phase = std::env::var(QUEUE_RECOVERY_PHASE)?;
         let root = PathBuf::from(std::env::var("FETCHX_QUEUE_RECOVERY_ROOT")?);
         let torrent_path = PathBuf::from(std::env::var("FETCHX_QUEUE_RECOVERY_TORRENT")?);
@@ -4033,7 +4033,7 @@ mod tests {
         root: &Path,
         torrent_path: &Path,
         destination: &Path,
-    ) -> Result<QueueRecoveryWorker, Box<dyn std::error::Error>> {
+    ) -> Result<QueueRecoveryWorker, Box<dyn std::error::Error + Send + Sync>> {
         let executable = std::env::current_exe()?;
         Ok(QueueRecoveryWorker(
             Command::new(executable)
@@ -4148,7 +4148,7 @@ mod tests {
         path: &Path,
         worker: &mut QueueRecoveryWorker,
         timeout: Duration,
-    ) -> Result<String, Box<dyn std::error::Error>> {
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             if tokio::fs::try_exists(path).await? {
@@ -4202,9 +4202,22 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn core_services_queue_recovers_native_torrent_after_process_death()
-    -> Result<(), Box<dyn std::error::Error>> {
+    #[test]
+    fn core_services_queue_recovers_native_torrent_after_process_death()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(8 * 1024 * 1024)
+            .enable_all()
+            .build()?
+            .block_on(async {
+                tokio::spawn(queue_recovery_after_process_death_test()).await??;
+                Ok(())
+            })
+    }
+
+    async fn queue_recovery_after_process_death_test()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         if std::env::var_os(QUEUE_RECOVERY_PHASE).is_some() {
             run_queue_recovery_worker().await?;
             return Ok(());
@@ -4603,11 +4616,26 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn aria2_http_restart_rejects_invalid_sources_ineligible_rows_and_collisions()
-    -> Result<(), Box<dyn std::error::Error>> {
+    #[test]
+    fn aria2_http_restart_rejects_invalid_sources_ineligible_rows_and_collisions()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(8 * 1024 * 1024)
+            .enable_all()
+            .build()?
+            .block_on(async {
+                tokio::spawn(aria2_http_restart_validation_test()).await??;
+                Ok(())
+            })
+    }
+
+    async fn aria2_http_restart_validation_test()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let root = tempdir()?;
-        let services = start_test_services(root.path()).await?;
+        let services = start_test_services(root.path())
+            .await
+            .map_err(|error| error.to_string())?;
         services.pause_queue_dispatch().await?;
 
         let legacy_destination = root.path().join("downloads/legacy.zip");
@@ -6629,9 +6657,22 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn startup_leaves_interrupted_downloads_paused_when_auto_resume_is_disabled()
-    -> Result<(), Box<dyn std::error::Error>> {
+    #[test]
+    fn startup_leaves_interrupted_downloads_paused_when_auto_resume_is_disabled()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(8 * 1024 * 1024)
+            .enable_all()
+            .build()?
+            .block_on(async {
+                tokio::spawn(interrupted_downloads_stay_paused_test()).await??;
+                Ok(())
+            })
+    }
+
+    async fn interrupted_downloads_stay_paused_test()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let root = tempdir()?;
         let mut paths = config(root.path());
         paths.defer_queued_on_start = true;
