@@ -52,7 +52,7 @@ jobs:
     name: Rust Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -86,7 +86,7 @@ jobs:
       CARGO_PROFILE_RELEASE_STRIP: symbols
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Validate Android signing secrets
         if: github.event_name != 'workflow_dispatch' || inputs.build_android
@@ -232,7 +232,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.build_windows
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set release version
         run: python scripts/set-version.py "${{ env.APP_VERSION }}"
@@ -253,7 +253,7 @@ jobs:
           }
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: "npm"
@@ -317,7 +317,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.build_linux
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set release version
         run: python scripts/set-version.py "${{ env.APP_VERSION }}"
@@ -340,7 +340,7 @@ jobs:
             file
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: "npm"
@@ -404,13 +404,13 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.build_macos
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set release version
         run: python scripts/set-version.py "${{ env.APP_VERSION }}"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: "npm"
@@ -472,7 +472,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.build_linux
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set release version
         run: python scripts/set-version.py "${{ env.APP_VERSION }}"
@@ -503,7 +503,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.build_windows
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set release version
         run: python scripts/set-version.py "${{ env.APP_VERSION }}"
@@ -534,7 +534,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.build_macos
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set release version
         run: python scripts/set-version.py "${{ env.APP_VERSION }}"
@@ -592,7 +592,7 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Validate manual release version
         id: release-tag
