@@ -1,8 +1,10 @@
 # BitTorrent and magnet support
 
-FetchX supports magnet links and local `.torrent` files through two engine
-paths: aria2 when configured, and the native `librqbit` engine on platforms
-where aria2 is unavailable (including the Android configuration).
+FetchX handles new magnet links and local `.torrent` files with the shared Rust
+`NativeTorrentEngine`, backed by `librqbit`. Legacy aria2 download and torrent
+records remain readable for compatibility but are not dispatched to an aria2
+runtime. Eligible legacy records can be restarted as separate native jobs only
+after explicit user confirmation.
 
 ## Shared torrent handling
 
@@ -14,8 +16,8 @@ where aria2 is unavailable (including the Android configuration).
 - Metainfo validation rejects malformed bencode, oversized inputs/file lists,
   inconsistent piece metadata, unsafe path segments, duplicate/conflicting
   paths, and Windows device names before an engine receives the metainfo.
-- Torrent file selection is not persisted or sent as an engine selection
-  option; torrents currently download all files.
+- Confirmed torrent file selections and selected byte totals are persisted in
+  torrent metadata and applied by the native engine.
 
 ## Native engine lifecycle
 
@@ -40,12 +42,13 @@ where aria2 is unavailable (including the Android configuration).
   Interrupted active states are requeued, and completed files are revalidated
   by librqbit when the torrent is added again.
 
-## aria2 engine lifecycle
+## Legacy aria2 records
 
-- Magnets and local metainfo files can be submitted through the shared aria2
-  RPC adapter with conservative peer and rate limits.
-- Durable aria2 GID reconciliation and torrent-specific restart behavior remain
-  limited; do not infer runtime recovery from parser or queue tests.
+- The aria2 runtime and RPC dispatch path have been removed. The persisted
+  `aria2` engine kind and torrent metadata fields are retained for compatibility.
+- CoreServices can assess eligible legacy records and, after explicit user
+  confirmation, create a separate native job. This does not restart aria2 or
+  mutate the original job into a native transfer.
 
 ## Validation status and limitations
 

@@ -3,11 +3,9 @@
 The intended high-level flow is:
 
 ```text
-UI
+Client UI / CLI / Remote Server
 ↓
-Tauri
-↓
-Application/Core
+CoreServices
 ↓
 Scheduler
 ↓
@@ -17,22 +15,22 @@ Download abstraction
 ↓
 Engine implementations
 ↓
-HTTP / aria2 / yt-dlp / native media
+DirectHTTP / HLS / native torrent / yt-dlp / native media
 ```
 
-The Rust core will own application and download business logic. The UI will present
-state and forward user actions through Tauri commands; it will not implement download
-behavior. The downloader layer will define a common abstraction, with dedicated
-adapters for individual engines.
+The Rust core owns application and download business logic. Each client presents
+state and forwards user actions through its platform adapter; clients do not
+implement download behavior. The downloader layer defines a common abstraction,
+with dedicated adapters for individual engines.
 
 The `models` crate provides engine-independent domain types. The `core` crate owns
 the deterministic download lifecycle state machine and coordinates validated
-transitions with storage. Legal edges include `Queued → Preparing|Paused|Cancelled`,
-`Preparing → Downloading|Paused|Queued|Failed|Cancelled`,
-`Downloading → Paused|Queued|Completed|Failed|Cancelled`,
-`Paused → Downloading|Queued|Cancelled`, and `Failed|Cancelled → Preparing`.
-The transitions to `Queued` are used for queue recovery or an explicit pause/resume
-cycle. Completed items remain terminal.
+transitions with storage. It covers the normal queued/preparing/downloading/
+paused/completed/failed/cancelled lifecycle and torrent-specific
+`MetadataAcquiring`, `Recovering`, `Seeding`, and `Stopped` states. Recovery
+eligibility and legal edges are defined in the
+[core state machine](../crates/core/src/state_machine.rs);
+completed items remain terminal.
 Status-conditional repository updates prevent competing transitions from the same
 previous status from both succeeding. Callers should route lifecycle changes through
 the state machine; the repository's general-purpose full-item update remains
@@ -111,9 +109,11 @@ engine internals. Views for operations absent from discovery explicitly report t
 they are unavailable rather than simulating server state.
 
 The `queue` crate coordinates persisted download records with the downloader
-abstraction. It recovers interrupted `Preparing`/`Downloading` records to `Queued`,
-starts work according to priority and FIFO order, and applies a bounded active-download
-limit. A shared connection budget is divided fairly among active managed engines;
+abstraction. Startup recovery requeues eligible interrupted `Preparing`,
+`Downloading`, `MetadataAcquiring`, `Recovering`, and `Seeding` records to
+`Queued` through the core state machine. It starts work according to priority and
+FIFO order, and applies a bounded active-download limit. A shared connection budget
+is divided fairly among active managed engines;
 engines report desired and currently active concurrency so existing requests are not
 counted as freed until they actually stop. Pause, resume, cancel, priority changes, and
 graceful shutdown are serialized through the queue actor. Queue order is persisted in
@@ -264,8 +264,16 @@ segment sizing. Filesystem publication and database completion are separate oper
 startup reconciliation resolves the DirectHTTP/HLS publication gap only when their
 existing identity artifacts prove the output is valid.
 
-The `Aria2Engine` can use either a caller-managed loopback RPC client or a private
-`Aria2Supervisor`. The supervised setup validates an explicitly configured executable,
+### Historical aria2 integration (not an active runtime)
+
+> The following aria2-specific implementation notes describe a removed historical
+> runtime. `EngineKind::Aria2` and related persisted fields remain for compatibility,
+> but `EngineDispatcher` rejects legacy aria2 jobs. Eligible records can be assessed
+> and explicitly restarted as separate native jobs through CoreServices. The active
+> torrent implementation is `NativeTorrentEngine` backed by `librqbit`.
+
+The former `Aria2Engine` could use either a caller-managed loopback RPC client or
+a private `Aria2Supervisor`. The supervised setup validates an explicitly configured executable,
 starts one owned `aria2c` child with structured arguments, and waits for authenticated
 JSON-RPC readiness before the engine is given a client. RPC is configured for loopback
 only. A fresh authentication secret is generated for each process generation; it is

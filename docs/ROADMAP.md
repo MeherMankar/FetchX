@@ -5,7 +5,7 @@
 > Windows (.exe) and Android (.apk) are client/presentation/platform layers
 > that share the same core -- they do NOT have separate download implementations.
 
-> **Current engine note:** The aria2 runtime, daemon/RPC integration, packaging, settings, and fallback described in older phase plans below have been removed. Persisted aria2 records remain compatibility-only and are not dispatched. See the [current migration status](research/ARIA2_NATIVE_RUST_MIGRATION.md) and [shared-core roadmap](roadmap/SHARED_CORE_ROADMAP.md).
+> **Current engine note:** The legacy aria2 runtime and daemon/RPC integration described in historical phases are no longer active. `EngineKind::Aria2` and its persisted metadata remain for compatibility; the dispatcher does not run legacy aria2 jobs. The active torrent path is the shared Rust `NativeTorrentEngine` (`librqbit`), and CoreServices provides explicit user-confirmed restart paths for eligible legacy records. See the [native torrent engine](../crates/downloader/src/native_torrent.rs), [CoreServices migration entry points](../crates/core-services/src/lib.rs), and [shared-core roadmap](roadmap/SHARED_CORE_ROADMAP.md).
 
 ---
 
@@ -134,14 +134,14 @@ Phases 1-20P (Completed)
 
 | Phase | Shared Rust Core | Windows .exe | Android .apk | Notes |
 |-------|-----------------|-------------|-------------|-------|
-| 1-13 | YES | YES | YES (via Bridge) | Platform adapters for runtime only |
+| 1-13 | YES | YES | PARTIAL | Shared-core capabilities vary by engine; legacy aria2 is inactive and native extractor/media coverage is scoped |
 | 14A-16C | YES | YES | PARTIAL | Desktop UI done; Android consumes same core |
 | 17 | YES | YES | In-app GeckoView adapter (Phase 21I) | External browser-to-Android connection not implemented |
-| 18 | YES | YES | Future (21H remote CLI) | CLI uses CoreServices |
+| 18 | YES | N/A | N/A | CLI is a separate CoreServices host; remote CLI operations are implemented in Phase 21H |
 | 19 | YES | YES | PARTIAL | Android plugin host planned |
 | 20A | N/A | N/A | YES | Android foundation only |
 | 20B-20C | YES | N/A | YES | Bridge to shared Rust core |
-| 20D | Shared core | PARTIAL | YES | Windows download UI cross-platform alignment required |
+| 20D | Shared core | PARTIAL | YES | Shared download services; Windows and Android use separate presentation layers |
 | 20E-20L | Shared core | N/A | YES | Browser phases Android-first |
 | 20M | YES (research) | YES | YES | VPN/Tor research applies to both |
 | 20N-20O | Shared core | PARTIAL | YES | Storage/notification platform-specific; business logic shared |
@@ -155,14 +155,14 @@ Phases 1-20P (Completed)
 | 20B-H | N/A | N/A | YES | Shields UI: Android Compose browser UI |
 | 20Q | YES | YES | YES | Turbo engine in shared Rust |
 | 20R | YES | YES | YES | Policy in shared Rust |
-| 20S | YES | YES | YES | aria2 engine already shared |
-| 21A-21E | YES | YES | YES | Protocol and server are platform-independent |
+| 20S | YES | YES | PARTIAL | Native Rust torrent engine is shared; legacy aria2 records are compatibility-only. Live peer and device validation remains open |
+| 21A-21E | YES | YES | N/A | Shared remote protocol/server; Android consumes CoreServices but does not host the remote RPC server |
 | 21F-21I | YES | Web/CLI | Web/Android | UI differs; protocol same |
 | 22A-22B | YES | YES | YES | Browser integration uses shared queue |
 | 23A | YES | YES | Evaluator only | Shared policy; Android plugin execution unavailable |
-| 23B-23D | Planned | Planned | Planned | Sandbox, cryptographic signing, and registry work |
-| 24-27 | YES | YES | YES | Both platforms must pass E2E |
-| 28-30 | YES | YES | YES | All networking/intelligence in shared Rust |
+| 23B-23D | PARTIAL | PARTIAL | POLICY ONLY | Scope-specific sandbox controls, signing, and registry model exist; OS sandbox enforcement, marketplace, and Android plugin execution do not |
+| 24-27 | YES | PARTIAL | PARTIAL | Features exist, but Windows and Android runtime/E2E validation remains phase-specific |
+| 28-30 | PARTIAL | PARTIAL | PARTIAL | Feature scope and runtime validation differ; see each phase's explicit status |
 
 ---
 
@@ -251,36 +251,44 @@ provide wall-clock time; scheduling logic is platform-independent.
 
 ### 11A. Phase 11A -- aria2 JSON-RPC Client and Engine Adapter (completed)
 
-**Platform Coverage:** SHARED CORE
-`crates/downloader` -- Aria2Client, Aria2Engine. Shared across platforms.
+**Status: HISTORICAL INTEGRATION; ACTIVE RUNTIME REMOVED.** The original
+Aria2Client/Aria2Engine integration is not a supported dispatch path now. The
+current-engine note at the top describes the retained persistence compatibility
+and explicit native restart path.
+
+**Platform Coverage:** SHARED CORE (historical)
 
 ---
 
 ### 11B. Phase 11B -- aria2 Process Supervision and Restart Recovery (completed)
 
-**Platform Coverage:** SHARED CORE + PLATFORM ADAPTER
-Shared: Aria2Supervisor, retry/restart logic.
-Windows adapter: aria2c.exe path resolution.
-Android adapter: aria2 binary not yet bundled -- Android uses aria2 only if
-an external binary is available (planned: Phase 26B dependency bundling).
+This completed historical phase described aria2 process supervision and
+platform binary resolution. The daemon/runtime and its Android/Windows bundling
+plan were later superseded; they are not open Phase 26B tasks.
+
+**Platform Coverage:** SHARED CORE + PLATFORM ADAPTER (historical)
 
 ---
 
 ### 12. Phase 12 -- yt-dlp Integration (completed)
 
 **Platform Coverage:** SHARED CORE + PLATFORM ADAPTER
-Shared: YtDlpEngine, process invocation, output parsing.
-Windows adapter: yt-dlp.exe path.
-Android adapter: yt-dlp not yet bundled for Android -- planned Phase 26B.
+The original yt-dlp engine integration is supplemented by the native Rust
+extractor and fallback path. Native extractor coverage is bounded and tracked
+by [the coverage ledger](research/NATIVE_YTDLP_COVERAGE.md); do not infer full
+provider parity or a blanket Android executable-bundling requirement.
 
 ---
 
 ### 13. Phase 13 -- FFmpeg Integration (completed)
 
 **Platform Coverage:** SHARED CORE + PLATFORM ADAPTER
-Shared: FFmpeg pipeline, post-processing.
-Windows adapter: ffmpeg.exe.
-Android adapter: FFmpeg not yet bundled -- planned Phase 26B.
+The historical external-FFmpeg description does not define the current
+operation coverage. Native media processing is implemented in the shared
+downloader crate, including Android native targets; validate supported formats
+and any helper requirements per operation instead of treating a bundled
+`ffmpeg.exe` as a universal requirement. See
+[native media processors](../crates/downloader/src/native_media.rs).
 
 ---
 
@@ -385,7 +393,7 @@ Android plugin host: planned (requires platform-specific process management).
 **Cross-platform alignment required:** Android FetchX does not yet support plugin processes.
 
 Known limitations:
-1. Built-in engines (DirectHttp, aria2, yt-dlp) NOT converted to plugins.
+1. Built-in engines (DirectHTTP, native torrent, yt-dlp) are NOT converted to plugins.
 2. Plugin enable/disable state not persisted in SQLite.
 3. No filesystem/network sandboxing in this phase.
 4. Plugin hot-reload and restart-on-crash not implemented.
@@ -529,7 +537,8 @@ Research-only phase; no implementation added.
 Document: `docs/ANDROID_VPN_TOR_RESEARCH.md` (20 sections).
 GeckoView 137 checked: no public Java-level proxy API.
 Recommended architecture: Option C -- Per-component SOCKS5 proxy.
-Finding applies to both Android (GeckoView + reqwest) and Windows (reqwest + aria2).
+Finding applies to Android (GeckoView + reqwest) and Windows (reqwest-based
+HTTP paths); the legacy aria2 runtime is no longer active.
 
 ---
 
@@ -1188,7 +1197,8 @@ network error classification (DNS failure, reset, TLS), max attempts, max elapse
 
 **20Q.3 -- Crash Consistency (Shared Core + Both Platforms)**
 Test recovery from: process termination, app kill (Android + Windows), network loss,
-disk-full, aria2/yt-dlp/FFmpeg crash, database interruption.
+disk-full, engine/helper failure, and database interruption. Include native
+torrent lifecycle failure where the platform supports that engine.
 Verify: SQLite state, partial files, segment state, queue state, engine state.
 
 **20Q.4 -- Atomic Finalization (Shared Core)**
@@ -1249,7 +1259,11 @@ Speed profiles: Unlimited, Normal, Limited, Night, Custom.
 
 **Platform Coverage:** SHARED CORE (engine abstraction); UI/UX per platform
 
-Use existing aria2 integration initially. Do NOT implement a custom BitTorrent engine.
+**Status: SHARED NATIVE ENGINE IMPLEMENTED; LIVE PEER AND DEVICE VALIDATION OPEN.**
+The active engine is `NativeTorrentEngine` backed by `librqbit`, dispatched through
+the shared Rust engine abstraction. The former aria2 runtime is not an active
+fallback. Legacy aria2 records and metadata remain for compatibility; eligible
+records can be restarted as separate native jobs only through explicit user action.
 
 Support via EngineDispatcher abstraction:
 - .torrent files, magnet URIs, torrent metadata, file selection
@@ -1257,6 +1271,10 @@ Support via EngineDispatcher abstraction:
 
 **Windows requirements:** Windows UI surfaces torrent/magnet add dialog; same queue.
 **Android requirements:** Android UI (AddDownloadDialog) surfaces torrent/magnet input; same queue via Bridge.
+
+Automated native-engine lifecycle and synthetic-payload tests do not prove a
+peer-to-peer transfer. Validate transfer from a controlled seeder and Android
+device lifecycle separately before claiming live torrent coverage.
 
 ---
 
@@ -1275,16 +1293,17 @@ or remote-fetch implementation.
 - [x] Workspace Rust check, serial workspace tests, and strict Clippy
 - [x] Desktop UI build and Windows desktop/CLI Rust builds
 - [x] Android debug unit tests, APK assembly, install/launch, UniFFI bridge initialization, and process-restart recovery on a connected arm64 device
-- [x] Deterministic HTTP, HLS, segmented/Turbo, aria2/torrent, yt-dlp, and FFmpeg regression tests
-- [ ] Validate live aria2/BitTorrent workflows with a real daemon
-- [ ] Exercise the live torrent lifecycle on-device (aria2 daemon unavailable)
+- [x] Deterministic HTTP, HLS, segmented/Turbo, native-torrent, yt-dlp, and media regression tests
+- [ ] Validate a native torrent transfer with a controlled peer/seeder
+- [ ] Exercise the native torrent lifecycle on a physical Android device
 - [ ] Validate Tauri packaging and real external-engine workflows
 
-This phase remains **PARTIAL** until the unavailable live aria2 workflow and
-Tauri packaging checks can be run. Android bridge startup, Downloads UI, and
-process restart were verified on-device; live torrent validation is blocked by
-the unavailable aria2 daemon. The available automated tests do not demonstrate
-real daemon-restart recovery or race-proof filesystem confinement.
+This phase remains **PARTIAL** until native peer-transfer and Tauri packaging
+checks can be run. Android bridge startup, Downloads UI, and process restart
+were verified on-device; no live peer transfer is claimed. Aria2 daemon
+availability is no longer a prerequisite because the active torrent path is
+native. Automated tests do not by themselves establish all real-filesystem
+permission and confinement behavior.
 
 ---
 
@@ -1308,16 +1327,16 @@ valid evidence; manual selection is not repeated here. Automated Rust workspace
 format/check/test/Clippy validation and the Android browser, bridge, downloads,
 and app unit-test tasks plus debug APK assembly passed.
 
-This phase does not claim live aria2/BitTorrent daemon lifecycle coverage.
+This phase does not claim a live native-torrent peer transfer.
 yt-dlp active pause remains explicitly unsupported; its supported completion
 path is covered by the existing live YouTube evidence and automated tests.
 
 The Phase 20W.4.2 physical-device native-torrent lifecycle remains
 **BLOCKED / NOT VALIDATED**. The connected V2135 device could not receive a ping
-reply from the host Wi-Fi address (`10.74.55.222`), so no physical-device torrent
-completion, seeding, Stop Seeding, queue-release, persistence, or file-integrity
-claim is made. No FetchX networking changes were made to bypass this environment
-limitation.
+reply from the host fixture over Wi-Fi, so no physical-device torrent completion,
+seeding, Stop Seeding, queue-release, persistence, or file-integrity claim is made.
+This was an environment/network-path limitation, not an aria2-daemon dependency.
+No FetchX networking changes were made to bypass it.
 
 ---
 
@@ -1367,13 +1386,16 @@ HTTP/JSON-RPC + WebSocket event transport. `fetchx server` defaults to
 WebSocket frames, and per-client event queues are bounded. Graceful shutdown closes
 event sessions and drains active handlers before shutting down CoreServices.
 
-Implemented RPC operations: discovery, HTTP(S)/magnet create, get/list, pause, resume,
-cancel, remove, and priority. Remote DTOs omit source URLs and filesystem paths.
-Event streaming uses the existing CoreServices download event bus. Retry, engine
-selection for existing jobs, per-download speed limits, scheduler, plugin, and config
-operations are not advertised unless a future shared service API can support them.
-Authorization, TLS, origin validation, SSRF protections, and LAN/public deployment
-remain out of scope; bind only to loopback.
+Implemented RPC operations include discovery, HTTP(S)/magnet create and batch,
+get/list, duplicate lookup, torrent metadata and file selection, runtime status,
+pause/resume/cancel/remove, priority, queue ordering/dispatch controls, and WebSocket
+event tickets. Remote DTOs omit source URLs and filesystem paths. Event streaming
+uses the existing CoreServices download event bus. Retry, engine selection for
+existing jobs, per-download speed limits, scheduler, plugin, and config operations
+are not currently advertised. Authentication and authorization are covered by
+Phases 21C-21D; TLS, origin policy, request limits, rate limiting, and URL/DNS
+protections are covered by Phase 21E. LAN/public exposure still requires deliberate
+deployment configuration and threat review.
 
 **Windows:** Server can run as Windows service or standalone process.
 **Android:** Phase 21I uses the in-app GeckoView bridge; Android does not start a
@@ -1405,13 +1427,17 @@ make LAN/public deployment safe.
 
 ### Phase 21D -- Authorization (CRITICAL)
 
+**Status: IMPLEMENTED for the current single-primary-credential server model.**
+The server maps each remote command to a permission and enforces `Admin`,
+`Operator`, or `ReadOnly` role policy before dispatch. Role configuration is
+persisted with the existing SQLite configuration; absent role configuration
+defaults to `Admin` for compatibility.
+
 **Platform Coverage:** SHARED CORE
 
-Permissions: `downloads.read`, `downloads.create`, `downloads.modify`,
-`downloads.delete`, `queue.modify`, `settings.read`, `settings.write`,
-`plugins.read`, `plugins.manage`, `system.read`.
-
-Roles or equivalent authorization policy. Both platforms enforce identical policy.
+This does not implement per-device identities, multiple independently managed
+credentials, role grants, or a device-pairing workflow; these remain separate
+scope rather than implied by the role gate.
 
 ---
 
@@ -1419,13 +1445,19 @@ Roles or equivalent authorization policy. Both platforms enforce identical polic
 
 **Platform Coverage:** SHARED CORE + PLATFORM ADAPTER
 
-Address: SSRF, path traversal, unsafe URL schemes, remote filesystem abuse,
-request-size limits, rate limiting, WebSocket authentication, origin validation,
-replay protection, token expiration, token revocation, download-directory restrictions,
-DNS rebinding considerations, remote command authorization.
+**Status: PARTIAL — core transport and request protections are implemented;**
+deployment and credential-lifecycle gaps remain. Implemented controls include a
+loopback default bind, optional fail-closed TLS configuration, exact HTTP/WebSocket
+origin checks, bounded request/session/event resources, in-memory rate limiting,
+authenticated WebSocket subscriptions with short-lived single-use event tickets,
+command authorization, and public-address validation with DNS pinning for direct
+downloads and redirects.
 
-**Windows + Android:** Both must enforce equivalent security policy.
-Only the platform networking adapter differs.
+Bearer tokens remain reusable until explicitly rotated; TLS is optional at the
+server, and there is no device pairing, per-device credential lifecycle, or
+automatic token expiry. LAN/public deployments therefore remain operator-managed
+and require TLS and a deployment-specific threat review. Android does not host
+the remote server.
 
 ---
 
@@ -1469,12 +1501,14 @@ Engine is unavailable in the current environment.
 
 **Platform Coverage:** SHARED CORE + CLI ADAPTER
 
-Extend existing CLI to use the same remote protocol.
+**Status: IMPLEMENTED for the current command set.** `fetchx remote` uses the
+authenticated `fetchx.rpc.v1` protocol for connection/status, listing, duplicate
+lookup, adding, pause/resume/cancel, queue ordering, and queue dispatch controls.
+It requires an explicit configured server and bearer token; it does not duplicate
+download business logic.
 
-Examples: `fetchx remote connect`, `fetchx remote status`, `fetchx remote downloads`,
-`fetchx remote add`, `fetchx remote pause`, `fetchx remote resume`, `fetchx remote cancel`.
-
-No duplicate business logic in CLI.
+Remote scheduling, settings, plugin management, and several protocol operations
+remain unavailable until the server advertises and implements them.
 
 ---
 
@@ -1768,14 +1802,15 @@ Shared business logic is identical despite platform packaging differences.
 
 **Platform Coverage:** PLATFORM ADAPTER (platform-specific binaries)
 
-Production-manage: aria2, yt-dlp, FFmpeg per platform.
-Requirements: platform-specific binaries, version detection, integrity validation,
-controlled updates, fallback/error handling.
+Production-manage only external runtimes that the current supported engine paths
+actually require. The legacy aria2 runtime must not be reintroduced as a default
+dependency; see the current-engine note and Phase 20S. Preserve the native Rust
+torrent and media paths. Scope any yt-dlp/FFmpeg helper bundling to a verified
+platform/runtime requirement, with version detection, integrity validation,
+controlled updates, and explicit failure handling.
 
-**Windows:** Bundle aria2c.exe, yt-dlp.exe, ffmpeg.exe.
-**Android:** Bundle ARM64 binaries; evaluate runtime extraction approach.
-
-Do not depend on arbitrary PATH installations for normal consumer usage.
+**Windows and Android:** Document and validate each required helper separately;
+do not infer a bundling requirement from the historical aria2 integration.
 
 ---
 
@@ -1841,6 +1876,11 @@ for Android test coverage.
 
 **Platform Coverage:** SHARED CORE (proxy logic) + PLATFORM ADAPTER (OS networking APIs)
 
+**Status: PARTIAL.** Desktop HTTP proxy settings apply to DirectHTTP and HLS
+after restart. This is not equivalent to the broader per-download/per-engine
+proxy, SOCKS5, DNS-policy, IPv4/IPv6, or Tor-routing scope below. Android and
+other engines must not be assumed to share the desktop proxy path.
+
 Potential features: HTTP proxy, HTTPS proxy, SOCKS5, per-download proxy,
 per-engine proxy, proxy profiles, IPv4/IPv6 policies, DNS policy,
 connection pooling, Tor routing integration.
@@ -1855,9 +1895,11 @@ performance and resource validation of existing shared-core behavior. The
 deterministic HTTP benchmark covered payloads from 1 to 100 MiB, concurrency
 through 12 requested downloads, queue scale through 1,000 items, fairness,
 cancellation, pause/resume, bounded retries, mid-body interruption semantics,
-and available CPU/memory/disk measurements. Detailed methodology, results,
-and limitations are documented in
-[PHASE28_BENCHMARK_REPORT.md](./PHASE28_BENCHMARK_REPORT.md).
+and available CPU/memory/disk measurements. The runnable harness is
+[scripts/phase28-benchmark.ps1](../scripts/phase28-benchmark.ps1); it emits
+measurements during execution. No separate benchmark report is tracked in this
+checkout, so rerun the harness rather than treating historical measurements as
+current.
 
 Mid-body body-stream decode errors are intentionally non-transient under the
 current retry policy: no automatic retry occurs, the partial file and Failed
@@ -1880,10 +1922,15 @@ listed above.
 
 **Platform Coverage:** SHARED CORE
 
+**Status: PARTIAL — deterministic source routing exists; adaptive intelligence
+does not.** `EngineKind::from_source_url` and `EngineDispatcher` route known
+schemes and selected manifest/media URL forms. Network-quality estimation,
+health-aware engine choice, and learned/adaptive policy remain future work.
+
 URL classifier -> engine selection.
 Examples:
 - HTTP/HTTPS -> Direct HTTP
-- .torrent / magnet -> aria2
+- .torrent / magnet -> NativeTorrent
 - Supported media page -> yt-dlp
 - Post-processing required -> FFmpeg
 
@@ -1918,58 +1965,55 @@ This phase is reliability hardening of existing capabilities. It does not
 implement Download Intelligence, introduce unrelated features, or imply that
 all platform/crash scenarios are live validated.
 
-**Current status: PARTIAL — DEFERRED VERIFICATION.** Retry diagnostics,
-injected filesystem-failure cases, missing-partial recovery, retry
-cancellation/pause behavior, and a subprocess crash-recovery harness pass.
-Recovery transitions now compare against the observed persisted status, so a
-stale startup snapshot cannot requeue a download that has since advanced. If a
-second recovery already moved the item to `Queued`, the caller uses that
-persisted state instead of failing; focused core tests cover concurrent recovery
-and each recoverable lifecycle status.
-The downloader library suite passed
-(270 passed, 3 ignored), including killing and recovering an isolated
-downloader test process; this does not validate recovery of the FetchX Windows
-application. The queue suite passed (35 tests), including a queue-drain test
-after injected StorageFull errors; the storage suite passed (35 tests).
-Changed-crate Clippy passed with the known unrelated warning allowed.
-The original queue regression injects `StorageFull` engine errors across
-multiple serialized items and verifies failed items persist, later downloads
-complete, and the queue drains; the separate opt-in regression below covers
-the actual downloader filesystem path.
-An opt-in `phase30-queue-fault-injection` regression now routes a controlled
-`StorageFull` failure through the real QueueManager, EngineDispatcher, and
-DirectHttpEngine body-write path. It verifies the failed item remains
-unpublished, the queue releases its single active slot, and a subsequent
-queued item completes with the expected payload hash.
-The core state-machine suite also verifies that a read-only SQLite database
-rejects a lifecycle persistence update while preserving the prior persisted
-state; this is deterministic storage-failure coverage, not live application
-fault injection.
-Workspace check and tests now pass under the reduced-memory Cargo profile;
-strict workspace Clippy remains blocked by the pre-existing
-`clippy::collapsible_if` warning in `crates/models/src/progress.rs:21`.
-An isolated Android `phase30Test` package built, installed, and launched with a
-separate UID and private database. This validates isolated startup only, not a
-bridge-backed download. Android active-download recovery, live Android bridge
-download execution, Windows app process recovery, remote download completion,
-real OS permission/disk-full behavior, and queue cleanup after an actual
-filesystem write failure remain unvalidated. See
-[`PHASE30_RELIABILITY_REPORT.md`](./PHASE30_RELIABILITY_REPORT.md).
+**Current status: PARTIAL — SERVICE-LEVEL AND PLATFORM EVIDENCE REMAIN.**
+
+Current code and test boundaries:
+- The [CoreServices integration subprocess regression](../crates/core-services/tests/direct_http_process_recovery.rs)
+  starts a local HTTP fixture,
+  interrupts the first service process after a persisted partial write, and
+  restarts CoreServices against the same SQLite database. It verifies startup
+  queue dispatch, a resumed Range request beginning at the persisted `.part`
+  length, final completion state, exact payload bytes, and SHA-256. This closes
+  the previously identified gap between downloader-only HTTP recovery and
+  service-level process restart coverage.
+- The DirectHTTP subprocess regression kills a downloader test process after a
+  partial write, then recovers through the state machine and DirectHttpEngine.
+  It separately exercises the engine/state-machine boundary.
+- A separate CoreServices child-process regression kills and restarts a
+  native-torrent queue worker. This validates service startup and queue recovery
+  for that synthetic fixture, not a live peer transfer or DirectHTTP process
+  recovery through CoreServices.
+- State-machine recovery uses the observed persisted status, tolerates a
+  competing recovery that already queued the item, and leaves terminal or
+  user-paused/cancelled states alone.
+- The feature-gated `phase30-queue-fault-injection` test injects a controlled
+  write failure through QueueManager, EngineDispatcher, and DirectHttpEngine;
+  it verifies no publication, released queue capacity, and completion of the
+  next item. This is not a real OS disk-full or permission test.
+
+At commit `fe4ca184`, focused tests passed: core (13), queue (46), and
+CoreServices (57 unit, 3 integration, 1 doctest); 4 live-extraction tests were
+ignored. Workspace formatting and Clippy on these affected crates with all
+targets passed. This was targeted validation, not a full workspace test run.
+After adding the CoreServices HTTP process-restart regression,
+`cargo test -j 1 -p fetchx-core-services` passed: 57 unit tests, 4 integration
+tests, and 1 doctest; 4 live-extraction tests were ignored. The same crate's
+all-target Clippy and workspace formatting checks passed.
+Earlier Android lifecycle evidence in Phase 20W.4 covers DirectHTTP
+pause/resume/cancel and force-stop persistence; it does not establish automatic
+recovery of an active worker after process death.
+
+The CoreServices-level DirectHTTP process-restart regression is now covered by
+the test above. Remaining validation gaps include Windows-app and
+Android-active-worker recovery, remote/RPC completion, real filesystem
+permission/disk-full failures, and live peer transfer; this test does not
+establish those platform or failure conditions.
 
 Current implementation also coordinates bounded HTTP 429/503 cooldowns by
 origin across DirectHTTP, HLS, and engine selection, and reconciles verified
 DirectHTTP/HLS publication artifacts before CoreServices queue recovery. These
 improve recovery and rate-limit behavior but do not change the deferred
 Windows/Android runtime-validation status or complete Phase 30.
-
-The Android browser verification follow-up is deferred until a safe,
-adequately resourced target is available. Remaining checks are current-HEAD
-test execution; Compose tab-grid runtime testing; GeckoView title/location
-callback integration; TabManager and BrowserViewModel identity verification;
-live process-restart restoration; investigation of the historical search
-discrepancy; and explanation of snapshot generations 64–66. Historical test
-reports are not evidence for the current HEAD, and this work does not claim
-Phase 30 completion.
 
 ---
 
@@ -2034,7 +2078,8 @@ FetchX should learn from Motrix's strengths:
 - Rust core with Tokio
 - SQLx/SQLite persistence
 - Existing queue/scheduler architecture
-- Multi-engine architecture (DirectHttp, aria2, yt-dlp, FFmpeg)
+- EngineDispatcher with DirectHTTP, HLS, native torrent, yt-dlp, FTP/FTPS,
+  SFTP, Metalink, and ED2K routes; aria2 is legacy compatibility only
 - Existing Android/GeckoView architecture
 - Existing security boundaries
 
@@ -2051,21 +2096,26 @@ The objective is architectural improvement, not Motrix duplication.
 | MEDIUM | 20B-H, 23D, 24, 25, 28, 29 |
 | FUTURE | 31 |
 
+These labels describe the original priority/risk assigned to each phase, not its
+completion state or execution order. Use the individual phase status and
+validation sections below; completed phases remain listed for context.
+
 ---
 
 ## Cross-Platform Alignment Required
 
-The following completed phases still have gaps in cross-platform coverage that
-require dedicated alignment tasks:
+The following legacy gaps need status-aware interpretation. Items superseded by
+the native Rust migration are retained for context, not as instructions to
+restore removed runtimes.
 
 | Phase | Gap | Resolution |
 |-------|-----|-----------|
-| 11B | aria2 not bundled for Android | Phase 26B |
-| 12 | yt-dlp not bundled for Android | Phase 26B |
-| 13 | FFmpeg not bundled for Android | Phase 26B |
+| 11B | Legacy aria2 runtime is no longer active; persisted jobs are compatibility-only | Do not bundle/re-enable aria2; use the explicit native restart path where eligible |
+| 12 | Native yt-dlp coverage is incomplete and tracked by extractor family | Extend the shared extractor/fallback only with bounded, tested scope; see [native coverage ledger](research/NATIVE_YTDLP_COVERAGE.md) |
+| 13 | Historical external-FFmpeg packaging gap does not describe the current native media path | Validate supported operations per platform; bundle helpers only for a demonstrated need |
 | 17 | External browser extensions cannot connect to Android FetchX; in-app GeckoView bridge only | Not implemented in Phase 21I |
 | 19 | Android does not yet support plugin processes | Phase 20P+ |
-| 20D | Windows download UI not aligned with Android UI patterns | Phase 20P |
+| 20D | Windows and Android download interfaces are separate presentations; Phase 20P consolidated services, not UI parity | Treat UI parity as a separately scoped UX milestone |
 | 20N | Windows filename sanitization not formally aligned | Phase 20Q |
 
 ---
@@ -2099,4 +2149,10 @@ require dedicated alignment tasks:
 ### Known limitation
 
 Phase 30 remains **PARTIAL — DEFERRED VERIFICATION**. UI changes do not reopen,
-modify, or replace Phase 30 reliability work.
+modify, or replace Phase 30 reliability work. The Android browser verification
+follow-up is deferred until a safe, adequately resourced target is available.
+Remaining source-reviewed checks include Compose tab-grid runtime testing,
+GeckoView title/location callback integration, TabManager and BrowserViewModel
+identity verification, live process-restart restoration, investigation of the
+historical search discrepancy, and explanation of snapshot generations 64–66.
+Historical test reports are not evidence for the current HEAD.

@@ -30,4 +30,6 @@ workspace = true
 [dev-dependencies]
 tempfile = "3"
 sha1 = "0.10.7"
+sha2.workspace = true
+fetchx-downloader = { path = "../downloader", features = ["phase28-benchmark-local-http"] }
 librqbit = { version = "=9.0.1", default-features = false, features = ["rust-tls"] }
