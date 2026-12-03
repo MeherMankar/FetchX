@@ -1,4 +1,4 @@
-use std::{net::Ipv4Addr, path::PathBuf, time::Duration};
+use std::{future::Future, net::Ipv4Addr, path::PathBuf, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -13,9 +13,13 @@ use fetchx_remote_server::{
     set_auth_role,
 };
 
-#[tokio::test]
-async fn remote_http_auth_and_security_limits_survive_restart()
--> Result<(), Box<dyn std::error::Error>> {
+#[test]
+fn remote_http_auth_and_security_limits_survive_restart() -> Result<(), Box<dyn std::error::Error>>
+{
+    run_on_large_stack(remote_http_auth_and_security_scenario())
+}
+
+async fn remote_http_auth_and_security_scenario() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let config = test_config(temp.path().to_path_buf());
     let restart_config = config.clone();
@@ -252,9 +256,13 @@ async fn remote_http_auth_and_security_limits_survive_restart()
     Ok(())
 }
 
-#[tokio::test]
-async fn authorization_roles_gate_rpc_events_and_survive_restart()
+#[test]
+fn authorization_roles_gate_rpc_events_and_survive_restart()
 -> Result<(), Box<dyn std::error::Error>> {
+    run_on_large_stack(authorization_roles_scenario())
+}
+
+async fn authorization_roles_scenario() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let config = test_config(temp.path().to_path_buf());
     let restart_config = config.clone();
@@ -284,6 +292,21 @@ async fn authorization_roles_gate_rpc_events_and_survive_restart()
     assert_eq!(admin_remove["error"]["code"], -32004);
 
     set_auth_role(&restart_config.database_path, Role::ReadOnly).await?;
+    assert_read_only_access(address, &client, &token).await?;
+    assert_operator_role_transitions(&restart_config.database_path, address, &client, &token)
+        .await?;
+
+    let _ = shutdown_sender.send(());
+    server_task.await??;
+
+    assert_role_persists_after_restart(restart_config, &client).await?;
+    Ok(())
+}
+
+async fn assert_read_only_rpc_permissions(
+    address: std::net::SocketAddr,
+    client: &reqwest::Client,
+) -> Result<(), Box<dyn std::error::Error>> {
     for (id, method, params) in [
         (
             "create",
@@ -351,7 +374,7 @@ async fn authorization_roles_gate_rpc_events_and_survive_restart()
         ),
     ] {
         let response = send_rpc(
-            &client,
+            client,
             address,
             &json!({
                 "jsonrpc": "2.0",
@@ -391,7 +414,7 @@ async fn authorization_roles_gate_rpc_events_and_survive_restart()
             "params": { "url": "https://example.test/file.bin" }
         }),
     ] {
-        let response = send_rpc(&client, address, &request).await?;
+        let response = send_rpc(client, address, &request).await?;
         assert!(response.status().is_success());
         let body: Value = serde_json::from_slice(&response.bytes().await?)?;
         assert!(body.get("result").is_some());
@@ -418,8 +441,17 @@ async fn authorization_roles_gate_rpc_events_and_survive_restart()
             }));
         }
     }
+    Ok(())
+}
+
+async fn assert_read_only_access(
+    address: std::net::SocketAddr,
+    client: &reqwest::Client,
+    token: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_read_only_rpc_permissions(address, client).await?;
     let read_get = post_rpc(
-        &client,
+        client,
         address,
         json!({
             "jsonrpc": "2.0",
@@ -431,7 +463,7 @@ async fn authorization_roles_gate_rpc_events_and_survive_restart()
     .await?;
     assert_eq!(read_get["error"]["code"], -32004);
 
-    let unauthorized_socket = connect_authenticated_websocket(address, &token).await;
+    let unauthorized_socket = connect_authenticated_websocket(address, token).await;
     let Err(err) = unauthorized_socket else {
         return Err(std::io::Error::other("read-only WebSocket was not rejected").into());
     };
@@ -443,11 +475,19 @@ async fn authorization_roles_gate_rpc_events_and_survive_restart()
         );
     };
     assert_eq!(handshake_error.status(), reqwest::StatusCode::FORBIDDEN);
+    Ok(())
+}
 
-    set_auth_role(&restart_config.database_path, Role::Operator).await?;
-    let (mut operator_socket, _) = connect_authenticated_websocket(address, &token).await?;
+async fn assert_operator_role_transitions(
+    database_path: &std::path::Path,
+    address: std::net::SocketAddr,
+    client: &reqwest::Client,
+    token: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    set_auth_role(database_path, Role::Operator).await?;
+    let (mut operator_socket, _) = connect_authenticated_websocket(address, token).await?;
     let operator_remove = post_rpc(
-        &client,
+        client,
         address,
         json!({
             "jsonrpc": "2.0",
@@ -459,10 +499,10 @@ async fn authorization_roles_gate_rpc_events_and_survive_restart()
     .await?;
     assert_eq!(operator_remove["error"]["code"], -32004);
 
-    set_auth_role(&restart_config.database_path, Role::ReadOnly).await?;
+    set_auth_role(database_path, Role::ReadOnly).await?;
     operator_socket.close(None).await?;
     let operator_remove = send_rpc(
-        &client,
+        client,
         address,
         &json!({
             "jsonrpc": "2.0",
@@ -473,30 +513,33 @@ async fn authorization_roles_gate_rpc_events_and_survive_restart()
     )
     .await?;
     assert_eq!(operator_remove.status(), reqwest::StatusCode::FORBIDDEN);
+    Ok(())
+}
 
-    let _ = shutdown_sender.send(());
-    server_task.await??;
-
-    let restarted = RemoteServer::start(restart_config.clone()).await?;
-    let restarted_address = restarted.local_addr();
+async fn assert_role_persists_after_restart(
+    config: ServerConfig,
+    client: &reqwest::Client,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let restarted = RemoteServer::start(config.clone()).await?;
+    let address = restarted.local_addr();
     let (shutdown_sender, shutdown_receiver) = oneshot::channel();
     let server_task = tokio::spawn(restarted.run_until(async {
         let _ = shutdown_receiver.await;
     }));
     assert_eq!(
-        current_auth_role(&restart_config.database_path).await?,
+        current_auth_role(&config.database_path).await?,
         Role::ReadOnly
     );
     let persisted_read = send_rpc(
-        &client,
-        restarted_address,
+        client,
+        address,
         &json!({ "jsonrpc": "2.0", "id": "persisted-read", "method": "download.list" }),
     )
     .await?;
     assert!(persisted_read.status().is_success());
     let persisted_write = send_rpc(
-        &client,
-        restarted_address,
+        client,
+        address,
         &json!({
             "jsonrpc": "2.0",
             "id": "persisted-write",
@@ -511,9 +554,13 @@ async fn authorization_roles_gate_rpc_events_and_survive_restart()
     Ok(())
 }
 
-#[tokio::test]
-async fn browser_rpc_cors_and_single_use_websocket_ticket_work()
--> Result<(), Box<dyn std::error::Error>> {
+#[test]
+fn browser_rpc_cors_and_single_use_websocket_ticket_work() -> Result<(), Box<dyn std::error::Error>>
+{
+    run_on_large_stack(browser_rpc_scenario())
+}
+
+async fn browser_rpc_scenario() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let mut config = test_config(temp.path().to_path_buf());
     config
@@ -693,6 +740,22 @@ async fn connect_authenticated_websocket(
         HeaderValue::from_str(&format!("Bearer {token}"))?,
     );
     Ok(connect_async(request).await?)
+}
+
+fn run_on_large_stack<F, E>(future: F) -> Result<(), Box<dyn std::error::Error>>
+where
+    F: Future<Output = Result<(), E>> + Send + 'static,
+    E: std::fmt::Display,
+{
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(16 * 1024 * 1024)
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(async move {
+        tokio::spawn(async move { future.await.map_err(|error| error.to_string()) }).await
+    })?;
+    result.map_err(|error| std::io::Error::other(error).into())
 }
 
 fn test_config(root: PathBuf) -> ServerConfig {
