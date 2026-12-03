@@ -5721,20 +5721,40 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn concurrent_service_graphs_can_start_and_stop_independently()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let first_root = tempdir()?;
-        let second_root = tempdir()?;
-        let (first, second) = tokio::try_join!(
-            start_test_services(first_root.path()),
-            start_test_services(second_root.path())
-        )?;
+    #[test]
+    fn concurrent_service_graphs_can_start_and_stop_independently()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(8 * 1024 * 1024)
+            .enable_all()
+            .build()?
+            .block_on(async {
+                tokio::spawn(async {
+                    let first_root = tempdir().map_err(|error| error.to_string())?;
+                    let second_root = tempdir().map_err(|error| error.to_string())?;
+                    let (first, second) = tokio::try_join!(
+                        async {
+                            start_test_services(first_root.path())
+                                .await
+                                .map_err(|error| error.to_string())
+                        },
+                        async {
+                            start_test_services(second_root.path())
+                                .await
+                                .map_err(|error| error.to_string())
+                        }
+                    )?;
 
-        let (first_result, second_result) = tokio::join!(first.shutdown(), second.shutdown());
-        first_result?;
-        second_result?;
-        Ok(())
+                    let (first_result, second_result) =
+                        tokio::join!(first.shutdown(), second.shutdown());
+                    first_result.map_err(|error| error.to_string())?;
+                    second_result.map_err(|error| error.to_string())?;
+                    Ok::<(), String>(())
+                })
+                .await??;
+                Ok(())
+            })
     }
 
     #[tokio::test]
