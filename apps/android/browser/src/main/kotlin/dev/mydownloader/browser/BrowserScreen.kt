@@ -133,6 +133,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -400,7 +401,9 @@ fun BrowserScreen(
                                         shape = BrowserTheme.shapes.large,
                                         color = BrowserTheme.colorScheme.surfaceVariant,
                                         border = BorderStroke(0.5.dp, BrowserTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier.padding(start = 8.dp),
+                                        modifier = Modifier
+                                            .padding(start = 8.dp)
+                                            .heightIn(min = 48.dp),
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
@@ -680,7 +683,13 @@ fun BrowserScreen(
                         shape = BrowserTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 4.dp),
+                        ) {
                             if (uiState.isLoadingSearchSuggestions) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
@@ -700,7 +709,7 @@ fun BrowserScreen(
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                 )
                             }
-                            uiState.searchSuggestions.take(8).forEach { suggestion ->
+                            uiState.searchSuggestions.take(5).forEach { suggestion ->
                                 val icon = when {
                                     suggestion.category.contains("bookmark", ignoreCase = true) -> Icons.Default.Star
                                     suggestion.category.contains("history", ignoreCase = true) -> Icons.Default.History
@@ -2189,108 +2198,169 @@ internal fun BrowserBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
-                .height(56.dp)
-                .padding(horizontal = 4.dp),
+                .heightIn(min = 68.dp)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceAround,
         ) {
             // 1. Back button
-            IconButton(
-                onClick = onBack,
-                enabled = canGoBack,
-                modifier = Modifier.size(48.dp),
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.weight(1f),
             ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = if (canGoBack) BrowserTheme.colorScheme.onSurface
+                IconButton(
+                    onClick = onBack,
+                    enabled = canGoBack,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = if (canGoBack) BrowserTheme.colorScheme.onSurface
+                        else BrowserTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Text(
+                    "Back",
+                    style = BrowserTheme.typography.labelSmall,
+                    color = if (canGoBack) BrowserTheme.colorScheme.onSurfaceVariant
                     else BrowserTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
-                    modifier = Modifier.size(20.dp),
+                    maxLines = 1,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             }
 
             // 2. Home button
-            IconButton(
-                onClick = onHome,
-                modifier = Modifier.size(48.dp),
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.weight(1f),
             ) {
-                Icon(
-                    Icons.Default.Home,
-                    contentDescription = "Home",
-                    tint = BrowserTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-
-            // 3. Tabs badge
-            IconButton(
-                onClick = onTabs,
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics {
-                        contentDescription = if (tabCount == 1) {
-                            "Tabs, 1 tab"
-                        } else {
-                            "Tabs, $tabCount tabs"
-                        }
-                    },
-            ) {
-                Surface(
-                    shape = BrowserTheme.shapes.large,
-                    border = BorderStroke(1.5.dp, BrowserTheme.colorScheme.onSurface),
-                    color = Color.Transparent,
-                    modifier = Modifier.size(22.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = if (tabCount > 99) "∞" else tabCount.toString(),
-                            style = BrowserTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 11.sp,
-                            ),
-                            color = BrowserTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-
-            // 4. Downloads
-            IconButton(
-                onClick = onDownloads,
-                modifier = Modifier.size(48.dp),
-            ) {
-                BadgedBox(
-                    badge = {
-                        if (ongoingDownloadCount > 0) {
-                            Badge {
-                                Text(if (ongoingDownloadCount > 99) "99+" else ongoingDownloadCount.toString())
-                            }
-                        }
-                    },
+                IconButton(
+                    onClick = onHome,
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
-                        Icons.Default.Download,
-                        contentDescription = if (ongoingDownloadCount > 0) {
-                            "Downloads, $ongoingDownloadCount in progress"
-                        } else {
-                            "Downloads"
-                        },
+                        Icons.Default.Home,
+                        contentDescription = "Home",
                         tint = BrowserTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp),
                     )
                 }
+                Text(
+                    "Home",
+                    style = BrowserTheme.typography.labelSmall,
+                    color = BrowserTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
+
+            // 3. Tabs badge
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.weight(1f),
+            ) {
+                IconButton(
+                    onClick = onTabs,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics {
+                            contentDescription = if (tabCount == 1) {
+                                "Tabs, 1 tab"
+                            } else {
+                                "Tabs, $tabCount tabs"
+                            }
+                        },
+                ) {
+                    Surface(
+                        shape = BrowserTheme.shapes.large,
+                        border = BorderStroke(1.5.dp, BrowserTheme.colorScheme.onSurface),
+                        color = Color.Transparent,
+                        modifier = Modifier.size(22.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (tabCount > 99) "∞" else tabCount.toString(),
+                                style = BrowserTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 11.sp,
+                                ),
+                                color = BrowserTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "Tabs",
+                    style = BrowserTheme.typography.labelSmall,
+                    color = BrowserTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
+
+            // 4. Downloads
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.weight(1f),
+            ) {
+                IconButton(
+                    onClick = onDownloads,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (ongoingDownloadCount > 0) {
+                                Badge {
+                                    Text(if (ongoingDownloadCount > 99) "99+" else ongoingDownloadCount.toString())
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(
+                            Icons.Default.Download,
+                            contentDescription = if (ongoingDownloadCount > 0) {
+                                "Downloads, $ongoingDownloadCount in progress"
+                            } else {
+                                "Downloads"
+                            },
+                            tint = BrowserTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Text(
+                    "Downloads",
+                    style = BrowserTheme.typography.labelSmall,
+                    color = BrowserTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
             }
 
             // 5. Browser menu
-            IconButton(
-                onClick = onMenu,
-                modifier = Modifier.size(48.dp),
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.weight(1f),
             ) {
-                Icon(
-                    Icons.Default.MoreVert,
-                    contentDescription = "Menu",
-                    tint = BrowserTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp),
+                IconButton(
+                    onClick = onMenu,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = "Menu",
+                        tint = BrowserTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Text(
+                    "Menu",
+                    style = BrowserTheme.typography.labelSmall,
+                    color = BrowserTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             }
         }
@@ -3458,6 +3528,7 @@ internal fun TabGridSheet(
 
                             TextButton(
                                 onClick = onDismiss,
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp),
                             ) {
                                 Text(
@@ -3514,7 +3585,10 @@ internal fun TabGridSheet(
                             val isAllSelected = filterSpaceId == null
                             Surface(
                                 onClick = { filterSpaceId = null },
-                                modifier = Modifier.testTag("tab-space-filter-all"),
+                                modifier = Modifier
+                                    .testTag("tab-space-filter-all")
+                                    .heightIn(min = 48.dp)
+                                    .semantics { selected = isAllSelected },
                                 shape = CircleShape,
                                 color = if (isAllSelected) {
                                     BrowserTheme.colorScheme.surfaceContainerHigh
@@ -3545,7 +3619,10 @@ internal fun TabGridSheet(
                                 val count = tabs.count { it.spaceId == profile.id }
                                 Surface(
                                     onClick = { filterSpaceId = profile.id },
-                                    modifier = Modifier.testTag("tab-space-filter-${profile.id}"),
+                                    modifier = Modifier
+                                        .testTag("tab-space-filter-${profile.id}")
+                                        .heightIn(min = 48.dp)
+                                        .semantics { selected = isSelected },
                                     shape = CircleShape,
                                     color = if (isSelected) {
                                         BrowserTheme.colorScheme.surfaceContainerHigh
@@ -4327,7 +4404,9 @@ private fun ProfileSwitcherDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clickable { onSelect(profile.id) }
+                            .semantics { selected = isSelected }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

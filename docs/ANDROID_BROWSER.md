@@ -206,6 +206,51 @@ Justifications:
    browser on WebView would save 37 MB while delivering a product that cannot deliver
    on its privacy or extension promises.
 
+## Reassessment: keep the embedded engine (2026-12-05)
+
+FetchX already embeds GeckoView as its browser engine and owns the Kotlin/Compose
+browser shell. The shared Rust services remain responsible for download behavior.
+This is the right integration boundary; replacing it with a complete browser app would
+be a product and architecture migration, not an engine upgrade.
+
+Alternatives reviewed:
+
+- **Firefox for Android (Fenix):** a mature full browser and the most natural upstream
+  base if FetchX chooses to become a Firefox-derived browser. It is not an embeddable
+  browser SDK. Mozilla's former `firefox-android` GitHub repository is archived after
+  the project moved to Mozilla Central, and Fenix uses its own Android Components and
+  application architecture. Adopting it would mean a substantial fork and ongoing
+  upstream integration
+  ([repository status](https://github.com/mozilla-mobile/firefox-android),
+  [Fenix architecture](https://firefox-source-docs.mozilla.org/mobile/android/fenix/architecture-overview.html)).
+- **WebLibre:** the closest feature reference for profiles, isolated tabs, containers,
+  extensions, and privacy controls. Its project describes itself as Early Access; its
+  app is Flutter-based and depends on its own Mozilla-components and Go-runtime
+  packages. It is AGPL-3.0, so adopting or deriving from it also requires a licensing
+  review. It is not a drop-in replacement for FetchX's Kotlin/Compose browser
+  ([project](https://github.com/FaFre/WebLibre),
+  [application dependencies](https://github.com/FaFre/WebLibre/blob/main/apps/weblibre/pubspec.yaml),
+  [releases](https://github.com/FaFre/WebLibre/releases)).
+- **IronFox:** a useful reference for Firefox hardening, but a full Firefox-derived
+  application rather than an embedding library. Its project points to GitLab as the
+  development home, describes GitHub as a read-only mirror, and is AGPL-3.0
+  ([project and source links](https://github.com/ironfox-oss/IronFox)).
+
+**Decision:** keep GeckoView; use these browser projects as feature and privacy
+references rather than replacing FetchX's shell or importing a full browser codebase.
+Revisit this only if FetchX deliberately changes scope to become a Firefox-derived
+browser.
+
+One separate download limitation remains: GeckoView provides an external-response body,
+but FetchX currently hands only the URL and suggested filename to its bridge, then closes
+the unused body. It does not forward the browser-session cookies or headers, so
+authenticated downloads may fail when the Rust engine refetches the URL. A future fix
+should transfer the response stream or define an explicit, security-reviewed handoff
+contract; it should not persist or broadly forward browser credentials. Switching to
+another browser app does not solve this automatically
+([response handling](../apps/android/browser/src/main/kotlin/dev/mydownloader/browser/TabManager.kt),
+[Rust bridge handoff](../apps/android/bridge/src/main/kotlin/dev/mydownloader/bridge/BridgeDownloadRepository.kt)).
+
 ---
 
 ## GeckoView Integration Plan (Phase 20F)

@@ -226,6 +226,10 @@ Permanent actions:
 4. Downloads
 5. Menu
 
+Show a concise text label with each icon so the primary actions are recognizable
+without relying on icon familiarity. Keep each icon button at least 48 dp and preserve
+the downloads count badge.
+
 Forward is a secondary action in the menu or an adaptive slot beside Back when forward
 history exists. This reduces permanent visual density while preserving access.
 
@@ -271,6 +275,8 @@ The existing bottom bar should not contain the address field.
 - Debounce suggestions and show a small progress indicator only while loading.
 - Limit the visible suggestion list to a short, scannable set.
 - Clearly distinguish local bookmark/history/tab results from web search.
+- Show at most five suggestions in a scrollable results area capped at 320 dp so the
+  keyboard and address editor do not crowd out the page on short screens.
 - Close editing with the system Back action without navigating.
 
 ### Security interaction
@@ -621,6 +627,7 @@ Use responsive Compose layout decisions, not separate browser implementations.
 ## 18. Accessibility
 
 - Minimum 48 dp touch targets.
+- Profile filters meet the same target and expose their selected state to accessibility services.
 - Meaningful content descriptions for every icon-only control.
 - Announce loading, download completion, and error states.
 - Preserve focus when opening and closing the address editor.

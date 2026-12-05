@@ -13,11 +13,21 @@ import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.AllowOrDeny
+import java.io.IOException
+import java.io.InputStream
 import java.net.URI
 import java.net.URISyntaxException
 import java.util.UUID
 
 private const val TAG = "TabManager"
+
+internal fun closeExternalResponseBody(body: InputStream?) {
+    try {
+        body?.close()
+    } catch (error: IOException) {
+        Log.w(TAG, "Could not close GeckoView external response body", error)
+    }
+}
 
 enum class FindDirection {
     FIRST,
@@ -693,30 +703,34 @@ class TabManager(
             }
 
             override fun onExternalResponse(session: GeckoSession, response: org.mozilla.geckoview.WebResponse) {
-                Log.i(TAG, "External download response received")
-                val disposition = response.headers["content-disposition"] ?: response.headers["Content-Disposition"]
-                val contentType = response.headers["content-type"] ?: response.headers["Content-Type"]
-                val filename = URLUtil.guessFileName(response.uri, disposition, contentType)
-                    .takeIf { it.isNotBlank() }
-                val metadata = browserDownloadMetadata(response.headers)
-                val isVideoMime = VideoInterceptor.isVideoMimeType(metadata.mimeType)
-                val isAttachment = disposition != null &&
-                    disposition.lowercase(java.util.Locale.ROOT).contains("attachment")
+                try {
+                    Log.i(TAG, "External download response received")
+                    val disposition = response.headers["content-disposition"] ?: response.headers["Content-Disposition"]
+                    val contentType = response.headers["content-type"] ?: response.headers["Content-Type"]
+                    val filename = URLUtil.guessFileName(response.uri, disposition, contentType)
+                        .takeIf { it.isNotBlank() }
+                    val metadata = browserDownloadMetadata(response.headers)
+                    val isVideoMime = VideoInterceptor.isVideoMimeType(metadata.mimeType)
+                    val isAttachment = disposition != null &&
+                        disposition.lowercase(java.util.Locale.ROOT).contains("attachment")
 
-                if (isVideoMime && !isAttachment) {
-                    VideoInterceptor.detect(
-                        tabId = tabId,
-                        url = response.uri,
-                        mimeType = metadata.mimeType,
-                        contentLength = metadata.contentLength,
-                    )?.let { onVideoDetected?.invoke(it) }
-                } else {
-                    onDownloadRequested?.invoke(
-                        response.uri,
-                        filename,
-                        metadata.mimeType,
-                        metadata.contentLength,
-                    )
+                    if (isVideoMime && !isAttachment) {
+                        VideoInterceptor.detect(
+                            tabId = tabId,
+                            url = response.uri,
+                            mimeType = metadata.mimeType,
+                            contentLength = metadata.contentLength,
+                        )?.let { onVideoDetected?.invoke(it) }
+                    } else {
+                        onDownloadRequested?.invoke(
+                            response.uri,
+                            filename,
+                            metadata.mimeType,
+                            metadata.contentLength,
+                        )
+                    }
+                } finally {
+                    closeExternalResponseBody(response.body)
                 }
             }
         }

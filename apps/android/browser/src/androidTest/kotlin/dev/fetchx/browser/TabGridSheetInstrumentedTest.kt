@@ -32,6 +32,38 @@ class TabGridSheetInstrumentedTest {
     }
 
     @Test
+    fun profileFiltersMeetTouchTargetAndExposeSelection() {
+        showTabs(
+            listOf(
+                TabState("default-tab", "https://default.test", "Default", spaceId = "default"),
+                TabState("work-tab", "https://work.test", "Work", spaceId = "work"),
+            ),
+            "default-tab",
+        )
+
+        composeRule.onNodeWithTag("tab-space-filter-all")
+            .assertHeightIsAtLeast(48.dp)
+            .assertIsSelected()
+        composeRule.onNodeWithTag("tab-space-filter-default")
+            .assertHeightIsAtLeast(48.dp)
+            .assertIsNotSelected()
+        composeRule.onNodeWithTag("tab-space-filter-work")
+            .assertHeightIsAtLeast(48.dp)
+            .assertIsNotSelected()
+
+        composeRule.onNodeWithTag("tab-space-filter-work").performClick()
+        composeRule.onNodeWithTag("tab-space-filter-work").assertIsSelected()
+        composeRule.onNodeWithTag("tab-space-filter-all").assertIsNotSelected()
+    }
+
+    @Test
+    fun doneActionMeetsMinimumTouchTargetHeight() {
+        showTabs(listOf(TabState("tab", "https://example.test", "Example")), "tab")
+
+        composeRule.onNodeWithText("Done").assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
     fun renderedCardsExposeStableIdsAndExactlyOneActiveId() {
         val tabs = listOf(
             TabState("default-url", "https://example.test/five-tab-selected", "Neutral title"),
