@@ -137,14 +137,17 @@ before replying.
 - URL validation is performed **twice**: lightweight in the extension/host for
   fast UX, authoritatively in the desktop application.
 - Only `http://` and `https://` URLs are accepted.  Credentials in URLs are rejected.
-- No cookies, session data, authentication tokens, or request headers are forwarded.
+- For a download submitted to the local desktop, the extension may forward the
+  URL's `Referer`, `User-Agent`, and `Cookie` request context. It does not forward
+  this context to remote targets; remote requests contain only the URL and
+  suggested filename.
 - Response messages never contain filesystem paths, process arguments, RPC secrets,
   SQL errors, or stack traces.
 - No shell execution anywhere in the extension, host, or desktop integration.
 - Extension permissions include `contextMenus`, `nativeMessaging`, `downloads`,
-  `tabs`, `storage`, `notifications`, and `<all_urls>` for the existing scanner
-  and download-interception features. The extension does not request cookie,
-  history, or `webRequest` permissions.
+  `tabs`, `storage`, `notifications`, `cookies`, `webRequest`, and `<all_urls>`
+  for the existing scanner and download-interception features. The extension
+  does not request history permission.
 
 ## Development setup
 
@@ -217,10 +220,13 @@ The Android handoff was live-validated on the `Pixel_10_Pro` emulator with an
 The app database record and destination file persisted after force-stop and
 relaunch.
 
-Both adapters submit only the HTTP(S) URL and a suggested filename. The shared
+Both adapters submit the HTTP(S) URL and a suggested filename. For the local
+desktop target, page-selected media and browser downloads may also include the
+request's `Referer`, `User-Agent`, and `Cookie` values when available. The shared
 Rust path validates and sanitizes the filename and enqueues the request through
-CoreServices. Browser adapters reject magnet and other non-HTTP schemes. Cookies,
-credentials, referrers, and other request headers are not forwarded.
+CoreServices. Browser adapters reject magnet and other non-HTTP schemes.
+Authorization and other request headers are not captured. Remote targets receive
+only the URL and suggested filename, never browser request context.
 On Windows, Chrome 156 live validation confirmed the browser item was paused,
 then canceled only after FetchX accepted the request. The completed
 `direct_http` item contained 174/174 bytes and had SHA-256
@@ -234,10 +240,10 @@ extension now waits for the resolved filename before submitting the RPC.
 The browser MIME value is not forwarded: the Direct HTTP engine obtains
 `Content-Type` from its own response, and Android uses response content type
 only when deriving a suggested filename. This does not prevent correct engine
-selection or response metadata handling. Referrer forwarding is intentionally
-excluded because it can expose browsing context and requires an explicit
-user-consent policy. Cookies, credentials, and other request headers are also
-not forwarded.
+selection or response metadata handling. Request context is restricted to
+`Referer`, `User-Agent`, and `Cookie`, and is sent only to the local desktop;
+cookies can contain session credentials. The extension does not access browser
+passwords, and it never sends request context to remote targets.
 
 ## Phase 22B — Firefox extension
 

@@ -13,6 +13,10 @@ import {
 } from "../shared/native";
 import { browserApi, sendRuntimeMessage } from "../shared/browser-api";
 import type { BrowserTarget, ExtensionSettings } from "../background/service-worker";
+import {
+  downloadContextForStream,
+  type MediaRequestContext,
+} from "../background/media-interception";
 import { formatIdForDownload, isVideoOnlyFormat } from "./media-format";
 import type { MediaFormat } from "./media-format";
 import type { InterceptRule } from "../types/rules";
@@ -465,7 +469,12 @@ refreshBtn.addEventListener("click", () => {
 
 // ──Resources tab ─────────────────────────────────────────────────────────
 
-interface Resource { url: string; type: string; label: string; }
+interface Resource {
+  url: string;
+  type: string;
+  label: string;
+  context?: MediaRequestContext;
+}
 
 let currentResources: Resource[] = [];
 let currentFilter = "all";
@@ -496,10 +505,17 @@ async function scanPage() {
     ]);
 
     const domResources: Resource[] = Array.isArray(domResults) ? domResults : [];
-    const networkResources: Resource[] = (Array.isArray(networkMedia) ? networkMedia : []).map(streamToResource);
-    // Merge, deduplicating by URL (DOM-scan results take priority)
+    const networkResources: Resource[] = (Array.isArray(networkMedia) ? networkMedia : [])
+      .map((stream) => streamToResource(stream, tab.url ?? ""));
+    const networkByUrl = new Map(networkResources.map((resource) => [resource.url, resource]));
     const seen = new Set(domResources.map((r) => r.url));
-    const merged = [...domResources, ...networkResources.filter((r) => !seen.has(r.url))];
+    const merged = [
+      ...domResources.map((resource) => ({
+        ...resource,
+        context: networkByUrl.get(resource.url)?.context,
+      })),
+      ...networkResources.filter((resource) => !seen.has(resource.url)),
+    ];
 
     currentResources = merged;
     selectedUrls.clear();
@@ -519,16 +535,19 @@ async function scanPage() {
 interface NetworkStream {
   kind: string;
   url: string;
+  pageUrl: string;
+  headers: Record<string, string>;
   suggestedFilename: string;
   mimeType: string | null;
   contentLength: number | null;
 }
 
-function streamToResource(s: NetworkStream): Resource {
+function streamToResource(s: NetworkStream, pageUrl: string): Resource {
   return {
     url: s.url,
     type: s.kind === "audio" ? "audio" : "video",
     label: s.suggestedFilename || s.url.split("/").pop() || s.url.slice(0, 60),
+    context: downloadContextForStream(s, pageUrl),
   };
 }
 
@@ -596,7 +615,9 @@ async function downloadSelected() {
   try {
     const result = await sendRuntimeMessage<{ added: number; failed: number }>({
       type: "add_batch",
-      urls: [...selectedUrls],
+      downloads: currentResources
+        .filter((resource) => selectedUrls.has(resource.url))
+        .map(({ url, context }) => context ? { url, context } : { url }),
     });
     selectedUrls.clear();
     renderResources();

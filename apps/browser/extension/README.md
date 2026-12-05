@@ -19,8 +19,11 @@ Remote target support only adds explicit target selection and RPC forwarding.
 Firefox uses the same browser-interception and native messaging behavior via a
 small browser API adapter; download logic remains shared.
 
-The extension does not download files itself, access cookies or browser
-passwords, or bypass DRM, CAPTCHA, or access controls.
+The extension does not download files itself or access browser passwords. It
+uses the browser's cookie and request-header APIs to preserve the context needed
+for submitted downloads; that context is sent only to the local FetchX desktop,
+never to a configured remote target. It does not bypass DRM, CAPTCHA, or access
+controls.
 
 Downloads are submitted through FetchX's shared `fetchx.rpc.v1` protocol. The
 selected local desktop or remote FetchX server owns download processing.
@@ -156,15 +159,22 @@ browser download could not be resumed.
 | `tabs` | Prefill the popup from the active tab |
 | `storage` | Save extension settings and non-secret target details |
 | `notifications` | Report submission/interception results |
+| `cookies` | Read cookies for the URL being submitted, when the browser permits it |
+| `webRequest` | Correlate selected request headers with detected media responses |
 
 The existing page scanner uses a content script and `<all_urls>` host access.
-The extension does not request cookie, history, or webRequest permissions.
+The extension does not request history permission. Request context can include
+session cookies: it is used only for downloads submitted to **This PC**. Remote
+targets receive the URL and suggested filename, without cookies or request
+headers.
 
 ## Security
 
 - Only `http://` and `https://` URLs are forwarded.
 - URLs containing embedded credentials are rejected client-side and server-side.
-- No cookies, session data, or browser passwords are accessed or forwarded.
+- Session cookies and request headers may be accessed for the URL being
+  submitted, but are forwarded only to the local FetchX desktop; they are never
+  sent to a configured remote target. Browser passwords are not accessed.
 - Remote bearer tokens are entered by the user, passed directly to the native
   host for OS-backed storage, and never written to extension storage.
 - The native host validates the loopback session token for local desktop requests.

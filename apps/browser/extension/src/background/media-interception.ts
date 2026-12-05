@@ -28,18 +28,34 @@ export interface DetectedStream {
   detectedAt: number;
 }
 
+export interface MediaRequestContext {
+  referer?: string;
+  userAgent?: string;
+  cookies?: string;
+}
+
+export function downloadContextForStream(
+  stream: Pick<DetectedStream, "headers" | "pageUrl">,
+  pageUrl: string,
+): MediaRequestContext | undefined {
+  const header = (name: string): string | undefined => {
+    const key = Object.keys(stream.headers).find((candidate) =>
+      candidate.toLowerCase() === name.toLowerCase()
+    );
+    return key ? stream.headers[key] : undefined;
+  };
+  const context: MediaRequestContext = {
+    referer: header("referer") || stream.pageUrl || pageUrl || undefined,
+    userAgent: header("user-agent"),
+    cookies: header("cookie"),
+  };
+  return Object.values(context).some(Boolean) ? context : undefined;
+}
+
 // ── Constants ─────────────────────────────────────────────────────
 
 /** Headers to capture from webRequest for passing to FetchX download engine. */
-const CAPTURED_REQUEST_HEADERS = [
-  "Cookie",
-  "Referer",
-  "User-Agent",
-  "Origin",
-  "Accept",
-  "Accept-Language",
-  "X-Requested-With",
-] as const;
+const CAPTURED_REQUEST_HEADERS = ["Cookie", "Referer", "User-Agent"] as const;
 
 /** Max entries in the request-header correlation cache. */
 const MAX_PENDING_HEADERS = 512;
@@ -133,19 +149,20 @@ function cacheRequestHeaders(
   // Evict expired entries if at capacity
   if (pendingHeaders.size >= MAX_PENDING_HEADERS) {
     evictExpiredHeaders();
-    if (pendingHeaders.size >= MAX_PENDING_HEADERS) {
-      // Drop oldest entry
-      const oldest = pendingHeaders.values().next().value;
-      if (oldest) pendingHeaders.delete(oldest.url);
+    while (pendingHeaders.size >= MAX_PENDING_HEADERS) {
+      const oldestRequestId = pendingHeaders.keys().next().value;
+      if (oldestRequestId === undefined) break;
+      pendingHeaders.delete(oldestRequestId);
     }
   }
 
   const headers: Record<string, string> = {};
   if (requestHeaders) {
     for (const h of requestHeaders) {
-      if (h.value && CAPTURED_REQUEST_HEADERS.includes(h.name as typeof CAPTURED_REQUEST_HEADERS[number])) {
-        headers[h.name] = h.value;
-      }
+      const allowedHeader = CAPTURED_REQUEST_HEADERS.find(
+        (name) => name.toLowerCase() === h.name.toLowerCase(),
+      );
+      if (h.value && allowedHeader) headers[allowedHeader] = h.value;
     }
   }
 
@@ -167,7 +184,9 @@ function evictExpiredHeaders(): void {
 }
 
 function popHeaders(requestId: string): PendingHeaderEntry | undefined {
-  return pendingHeaders.get(requestId);
+  const entry = pendingHeaders.get(requestId);
+  if (entry) pendingHeaders.delete(requestId);
+  return entry;
 }
 
 // ── Per-tab stream registry ────────────────────────────────────────

@@ -33,6 +33,7 @@ import {
   getMediaForTab,
   clearMediaForTab,
   type DetectedStream,
+  type MediaRequestContext,
 } from "./media-interception";
 
 // ────────────────────────────────────────────────────────────
@@ -218,10 +219,16 @@ browserApi.downloads.onCreated.addListener((item) => {
   });
 });
 
-interface DownloadContext {
-  referer?: string;
-  userAgent?: string;
-  cookies?: string;
+type DownloadContext = MediaRequestContext;
+
+interface BatchDownloadRequest {
+  url: string;
+  context?: DownloadContext;
+}
+
+interface ParsedBatchDownloadRequests {
+  downloads: BatchDownloadRequest[];
+  invalidCount: number;
 }
 
 async function captureDownloadContext(url: string, referrer?: string): Promise<DownloadContext> {
@@ -376,8 +383,19 @@ browserApi.runtime.onMessage.addListener(
         break;
 
       case "add_batch": {
-        const urls = Array.isArray(message.urls) ? message.urls as string[] : [];
-        void handleBatchDownload(urls).then(sendResponse);
+        const parsed = Array.isArray(message.downloads)
+          ? parseBatchDownloadRequests(message.downloads)
+          : Array.isArray(message.urls)
+            ? {
+              downloads: message.urls
+                .filter((url): url is string => typeof url === "string")
+                .map((url) => ({ url })),
+              invalidCount: message.urls.filter((url) => typeof url !== "string").length,
+            }
+            : { downloads: [], invalidCount: 1 };
+        void handleBatchDownload(parsed.downloads).then((result) =>
+          sendResponse({ ...result, failed: result.failed + parsed.invalidCount }),
+        );
         return true;
       }
 
@@ -481,11 +499,12 @@ async function submitBrowserDownload(
     return { kind: "rejected", message: "The selected FetchX target could not be loaded." };
   }
 
+  const localContext = target.kind === "local" ? context : undefined;
   const params: Record<string, unknown> = { url };
   if (filename) params.filename = filename;
-  if (context?.referer) params.referer = context.referer;
-  if (context?.userAgent) params.user_agent = context.userAgent;
-  if (context?.cookies) params.cookies = context.cookies;
+  if (localContext?.referer) params.referer = localContext.referer;
+  if (localContext?.userAgent) params.user_agent = localContext.userAgent;
+  if (localContext?.cookies) params.cookies = localContext.cookies;
 
   const rpcRequest: RpcRequest = {
     jsonrpc: "2.0",
@@ -519,7 +538,7 @@ async function submitBrowserDownload(
       };
     }
     if (
-      (filename || context?.referer || context?.cookies)
+      (filename || localContext?.referer || localContext?.userAgent || localContext?.cookies)
       && isRpcError(rpcResponse)
       && (rpcResponse.error.code === -32600 || rpcResponse.error.code === -32602)
     ) {
@@ -606,11 +625,54 @@ function extractRpcDownloadId(result: unknown): string | undefined {
   return typeof id === "string" && id.length > 0 ? id : undefined;
 }
 
-async function handleBatchDownload(urls: string[]): Promise<{ added: number; failed: number }> {
+function parseBatchDownloadRequests(value: unknown): ParsedBatchDownloadRequests {
+  if (!Array.isArray(value)) return { downloads: [], invalidCount: 1 };
+  const downloads: BatchDownloadRequest[] = [];
+  let invalidCount = 0;
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null) {
+      invalidCount++;
+      continue;
+    }
+    const request = entry as Record<string, unknown>;
+    if (typeof request.url !== "string") {
+      invalidCount++;
+      continue;
+    }
+    const context = parseDownloadContext(request.context);
+    downloads.push({ url: request.url, ...(context ? { context } : {}) });
+  }
+  return { downloads, invalidCount };
+}
+
+function parseDownloadContext(value: unknown): DownloadContext | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const context = value as Record<string, unknown>;
+  const safeValue = (candidate: unknown, maxLength: number): string | undefined =>
+    typeof candidate === "string" &&
+    candidate.length > 0 &&
+    candidate.length <= maxLength &&
+    !/[\u0000-\u001f\u007f]/.test(candidate)
+      ? candidate
+      : undefined;
+  const referer = safeValue(context.referer, 2048);
+  const userAgent = safeValue(context.userAgent, 2048);
+  const cookies = safeValue(context.cookies, 8192);
+  const result: DownloadContext = {
+    ...(referer && isHttpUrl(referer) && !hasEmbeddedCredentials(referer) ? { referer } : {}),
+    ...(userAgent ? { userAgent } : {}),
+    ...(cookies ? { cookies } : {}),
+  };
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+async function handleBatchDownload(
+  downloads: BatchDownloadRequest[],
+): Promise<{ added: number; failed: number }> {
   let added = 0;
   let failed = 0;
-  for (const url of urls) {
-    const result = await handleAddDownload(url);
+  for (const { url, context } of downloads) {
+    const result = await handleAddDownload(url, context);
     result.ok ? added++ : failed++;
   }
   return { added, failed };
