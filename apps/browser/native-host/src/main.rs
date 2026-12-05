@@ -312,16 +312,11 @@ async fn read_desktop_response<R: AsyncRead + Unpin>(
 }
 
 fn can_launch_desktop_for(request: &BrowserRequest) -> bool {
-    let BrowserRequestBody::Rpc(rpc) = &request.body else {
-        return false;
-    };
-    if !matches!(rpc.target, BrowserRpcTarget::Local) {
-        return false;
+    match &request.body {
+        BrowserRequestBody::Rpc(rpc) => matches!(rpc.target, BrowserRpcTarget::Local),
+        BrowserRequestBody::Ping | BrowserRequestBody::AddDownload(_) => true,
+        BrowserRequestBody::StoreCredential(_) | BrowserRequestBody::DeleteCredential(_) => false,
     }
-    matches!(
-        rpc.request.method.as_str(),
-        DOWNLOAD_CREATE | "media.extractFormats" | "media.addFormat"
-    )
 }
 
 fn desktop_executable_candidates(host_executable: &Path) -> Vec<PathBuf> {
@@ -485,10 +480,24 @@ mod tests {
     }
 
     fn local_rpc(method: &str) -> super::BrowserRequest {
+        rpc_request(method, super::BrowserRpcTarget::Local)
+    }
+
+    fn remote_rpc(method: &str) -> super::BrowserRequest {
+        rpc_request(
+            method,
+            super::BrowserRpcTarget::Remote {
+                endpoint: "https://fetchx.example".to_owned(),
+                credential_id: "target-credential".to_owned(),
+            },
+        )
+    }
+
+    fn rpc_request(method: &str, target: super::BrowserRpcTarget) -> super::BrowserRequest {
         super::BrowserRequest {
             version: PROTOCOL_VERSION,
             body: super::BrowserRequestBody::Rpc(BrowserRpcRequest {
-                target: super::BrowserRpcTarget::Local,
+                target,
                 request: RpcRequest {
                     jsonrpc: "2.0".to_owned(),
                     id: Some(RpcId::Number(1)),
@@ -500,12 +509,35 @@ mod tests {
     }
 
     #[test]
-    fn starts_desktop_only_for_local_user_actions() {
+    fn starts_desktop_for_all_local_requests_but_not_remote_requests() {
         assert!(can_launch_desktop_for(&local_rpc("download.create")));
         assert!(can_launch_desktop_for(&local_rpc("media.extractFormats")));
         assert!(can_launch_desktop_for(&local_rpc("media.addFormat")));
-        assert!(!can_launch_desktop_for(&local_rpc("system.discover")));
-        assert!(!can_launch_desktop_for(&local_rpc("download.list")));
+        assert!(can_launch_desktop_for(&local_rpc("system.discover")));
+        assert!(can_launch_desktop_for(&local_rpc("download.list")));
+        assert!(!can_launch_desktop_for(&remote_rpc("system.discover")));
+    }
+
+    #[test]
+    fn starts_desktop_for_ping_and_legacy_download_requests() {
+        let ping = super::BrowserRequest {
+            version: PROTOCOL_VERSION,
+            body: super::BrowserRequestBody::Ping,
+        };
+        let add_download = super::BrowserRequest {
+            version: PROTOCOL_VERSION,
+            body: super::BrowserRequestBody::AddDownload(
+                fetchx_browser_protocol::AddDownloadRequest {
+                    url: "https://example.com/file.zip".to_owned(),
+                    request_id: None,
+                    referer: None,
+                    user_agent: None,
+                    cookies: None,
+                },
+            ),
+        };
+        assert!(can_launch_desktop_for(&ping));
+        assert!(can_launch_desktop_for(&add_download));
     }
 
     #[test]
