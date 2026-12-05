@@ -1,8 +1,9 @@
 # Creating FetchX releases
 
 The GitHub Actions release workflow builds Android, Windows, Linux, and macOS
-desktop packages, plus CLI binaries for Windows, Linux, and macOS. It attaches
-SHA-256 checksum files and creates a **draft** GitHub Release for review.
+desktop packages, CLI binaries for Windows, Linux, and macOS, and standalone
+Chromium and Firefox browser extension ZIPs. It attaches SHA-256 checksum files
+and creates a **draft** GitHub Release for review.
 
 ## Triggering a release
 
@@ -74,3 +75,12 @@ Windows installers are currently unsigned.
 
 Review and publish the generated draft release only after verifying its
 packages, signatures, and checksums.
+
+## Browser extension assets
+
+Every release builds, tests, and packages both browser extensions independently
+of the desktop installer jobs. The draft release includes
+`fetchx-chromium-<extension-version>.zip` for Chrome and Edge, and
+`fetchx-firefox-<extension-version>.zip` for Firefox, each with a matching
+`.sha256` checksum. The extension version comes from the browser package
+manifest and may differ from the desktop app release version.

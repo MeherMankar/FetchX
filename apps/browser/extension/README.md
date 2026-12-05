@@ -77,9 +77,13 @@ configuration.
 cd apps/browser/extension
 npm install
 npm run build
+npm run package
 ```
 
 Build output goes to `dist-chromium/` and `dist-firefox/`.
+Packaging creates `fetchx-chromium-<extension-version>.zip` and
+`fetchx-firefox-<extension-version>.zip`. Both ZIPs are also attached to each
+FetchX draft release with SHA-256 checksum files.
 
 ## Loading as an unpacked extension (development)
 
