@@ -18,7 +18,7 @@
           <span class="popup-title">FetchX</span>
         </div>
         <div class="header-actions">
-          <div id="status-badge" class="status-chip status-checking">
+          <div id="status-badge" class="status-chip status-checking" aria-live="polite">
             <span class="status-dot"></span>
             <span id="status-text">Checking…</span>
           </div>
@@ -28,16 +28,21 @@
 
       <!-- ── Tab navigation ────────────────────────────────────── -->
       <nav class="tab-nav" role="tablist">
-        <button class="tab-btn tab-active" data-tab="add"       role="tab" aria-selected="true">Add</button>
-        <button class="tab-btn"            data-tab="tasks"     role="tab" aria-selected="false">Tasks</button>
-        <button class="tab-btn"            data-tab="resources" role="tab" aria-selected="false">Resources</button>
+        <button id="tab-add-button" class="tab-btn tab-active" data-tab="add" role="tab" aria-selected="true" aria-controls="tab-add">Add</button>
+        <button id="tab-tasks-button" class="tab-btn" data-tab="tasks" role="tab" aria-selected="false" aria-controls="tab-tasks">Tasks</button>
+        <button id="tab-resources-button" class="tab-btn" data-tab="resources" role="tab" aria-selected="false" aria-controls="tab-resources">Resources</button>
       </nav>
 
       <!-- ── TAB: Add ──────────────────────────────────────────── -->
-      <div id="tab-add" class="tab-panel">
+      <div id="tab-add" class="tab-panel" role="tabpanel" aria-labelledby="tab-add-button">
+
+        <div class="add-intro">
+          <h1 class="add-title">Add a download</h1>
+          <p>Paste a link or choose something from this page.</p>
+        </div>
 
         <div class="target-row">
-          <span class="target-label">Send to</span>
+          <label class="target-label" for="target-select">Download to</label>
           <select id="target-select" class="target-select"></select>
         </div>
 
@@ -62,12 +67,14 @@
           <span id="btn-text">Add to FetchX</span>
         </button>
 
-        <button id="fetch-formats-btn" class="btn-secondary" type="button" disabled>
-          Choose video quality
-        </button>
-        <button id="scan-page-btn" class="btn-secondary" type="button">
-          Find downloads on this page
-        </button>
+        <div class="add-tools">
+          <button id="fetch-formats-btn" class="btn-secondary" type="button" disabled>
+            Choose video quality
+          </button>
+          <button id="scan-page-btn" class="btn-secondary" type="button">
+            Scan page
+          </button>
+        </div>
         <div id="quality-panel" class="quality-panel hidden">
           <div class="quality-header">
             <span id="quality-title" class="quality-title"></span>
@@ -80,7 +87,7 @@
       </div>
 
       <!-- ── TAB: Tasks ─────────────────────────────────────────── -->
-      <div id="tab-tasks" class="tab-panel hidden">
+      <div id="tab-tasks" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-tasks-button">
         <div class="section-toolbar">
           <span class="section-label">Recent downloads</span>
           <button id="refresh-tasks-btn" class="btn-text">Refresh</button>
@@ -93,7 +100,7 @@
       </div>
 
       <!-- ── TAB: Resources ────────────────────────────────────── -->
-      <div id="tab-resources" class="tab-panel hidden">
+      <div id="tab-resources" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-resources-button">
         <div class="section-toolbar">
           <span class="section-label">Page resources</span>
           <div class="filter-strip">

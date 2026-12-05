@@ -87,7 +87,20 @@ document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
 
 function setStatus(state: "checking" | "connected" | "disconnected", label?: string) {
   statusBadge.className = `status-chip status-${state}`;
-  statusText.textContent = label ?? { checking: "Checking…", connected: "Connected", disconnected: "Not running" }[state];
+  const detail = label ?? {
+    checking: "Checking target…",
+    connected: "Connected",
+    disconnected: "Could not reach the selected target.",
+  }[state];
+  statusText.textContent = state === "checking"
+    ? "Checking"
+    : state === "connected"
+      ? "Connected"
+      : detail.toLowerCase().includes("incompatible")
+        ? "Incompatible"
+        : "Offline";
+  statusBadge.title = detail;
+  statusBadge.setAttribute("aria-label", `Target status: ${detail}`);
 }
 
 // ──Result banner ─────────────────────────────────────────────────────────
