@@ -1,6 +1,10 @@
 //! Desktop IPC state file reading and shared types.
 
-use std::{fs::File, io::Read, path::PathBuf};
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 use fetchx_browser_protocol::BrowserRequest;
 use serde::{Deserialize, Serialize};
@@ -134,16 +138,35 @@ fn macos_state_file_path(home: Option<PathBuf>) -> Option<PathBuf> {
 /// Reads and parses the desktop state file.
 pub fn read_desktop_state() -> Result<DesktopState, StateFileError> {
     let path = state_file_path().ok_or(StateFileError::NotFound)?;
-    let file = File::open(&path).map_err(|e| {
+    let file = open_state_file(&path)?;
+    validate_state_file_permissions(&file)?;
+    let contents = read_bounded_state_file(file)?;
+    parse_desktop_state(&contents)
+}
+
+fn open_state_file(path: &Path) -> Result<File, StateFileError> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             StateFileError::NotFound
         } else {
             StateFileError::Io(e)
         }
     })?;
-    validate_state_file_permissions(&file)?;
-    let contents = read_bounded_state_file(file)?;
-    parse_desktop_state(&contents)
+    if !metadata.file_type().is_file() {
+        return Err(StateFileError::Invalid);
+    }
+
+    let file = File::open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            StateFileError::NotFound
+        } else {
+            StateFileError::Io(e)
+        }
+    })?;
+    if !file.metadata().map_err(StateFileError::Io)?.is_file() {
+        return Err(StateFileError::Invalid);
+    }
+    Ok(file)
 }
 
 fn validate_state_file_permissions(file: &File) -> Result<(), StateFileError> {
@@ -195,7 +218,7 @@ mod tests {
 
     use super::{
         MAX_STATE_FILE_BYTES, StateFileError, app_state_file, linux_state_file_path,
-        macos_state_file_path, parse_desktop_state, read_bounded_state_file,
+        macos_state_file_path, open_state_file, parse_desktop_state, read_bounded_state_file,
         windows_state_file_path,
     };
 
@@ -288,6 +311,20 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn state_file_rejects_non_regular_paths() {
+        let path = std::env::temp_dir().join(format!(
+            "fetchx-native-host-state-file-type-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(matches!(
+            open_state_file(&path),
+            Err(StateFileError::Invalid)
+        ));
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[cfg(unix)]

@@ -34,6 +34,7 @@ management do not start the local desktop.
   rejects broader permissions.
 - The desktop state file is limited to 4 KiB, and its port and UUID token are
   validated before the host connects.
+- The host checks that the state path resolves to a regular file before reading.
 - Message size is bounded at 64 KiB.  Larger frames are rejected before allocation.
 - No shell execution.  Structured arguments only.
 - The host never handles cookies or browser credentials.
