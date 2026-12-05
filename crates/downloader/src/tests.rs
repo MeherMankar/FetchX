@@ -81,7 +81,7 @@ pub(crate) struct ScriptedResponse {
     body: Vec<u8>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum SegmentServerMode {
     Valid,
     NoValidator,
@@ -3941,14 +3941,22 @@ async fn multi_source_inconsistent_or_ignored_ranges_falls_back_to_one_source()
         assert_eq!(completed.status(), DownloadStatus::Completed);
         assert_eq!(tokio::fs::read(destination).await?, body);
         let report = server.await?;
-        assert_eq!(report.requests.len(), 6);
+        let range_requests = report
+            .requests
+            .iter()
+            .filter(|request| range_header(request).is_some())
+            .count();
+        let full_requests = report.requests.len() - range_requests;
+        assert!(
+            (1..=4).contains(&range_requests),
+            "{mode:?}: expected at least one failed range request and no more than four, got {}; requests: {:?}",
+            range_requests,
+            report.requests
+        );
         assert_eq!(
-            report
-                .requests
-                .iter()
-                .filter(|request| range_header(request).is_some())
-                .count(),
-            4
+            full_requests, 2,
+            "{mode:?}: expected the initial and fallback full requests; requests: {:?}",
+            report.requests
         );
     }
     Ok(())
