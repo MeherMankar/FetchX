@@ -40,6 +40,7 @@ const downloadAllFormatsBtn = q<HTMLButtonElement>("#download-all-formats-btn");
 const btnText        = q<HTMLElement>("#btn-text");
 const resultBanner   = q<HTMLElement>("#result-banner");
 const taskList       = q<HTMLElement>("#task-list");
+const taskFeedback   = q<HTMLElement>("#task-feedback");
 const refreshBtn     = q<HTMLButtonElement>("#refresh-tasks-btn");
 const scanBtn        = q<HTMLButtonElement>("#scan-btn");
 const scanEmpty      = q<HTMLElement>("#scan-empty");
@@ -423,12 +424,16 @@ function fmtSpeed(b: number | null): string {
 interface DL {
   id: string;
   filename: string;
-  url: string;
   status: string;
   downloaded_bytes: number;
   total_bytes: number | null;
   percentage_basis_points: number | null;
   speed_bytes_per_second: number | null;
+}
+
+interface TaskRefreshResponse {
+  ok: boolean;
+  downloads: DL[];
 }
 
 function makeEmptyState(title: string, description?: string): HTMLDivElement {
@@ -511,17 +516,40 @@ function renderTasks(downloads: DL[]) {
   }
 }
 
-async function loadTasks() {
+async function loadTasks(showLoading = true) {
+  taskFeedback.classList.add("hidden");
+  taskFeedback.textContent = "";
   taskList.setAttribute("aria-busy", "true");
-  taskList.replaceChildren(makeEmptyState("Loading recent downloads…"));
+  if (showLoading) taskList.replaceChildren(makeEmptyState("Loading recent downloads…"));
   try {
-    const tasks = await sendRuntimeMessage<DL[]>({ type: "get_tasks" });
-    renderTasks(Array.isArray(tasks) ? tasks : []);
+    const result = await sendRuntimeMessage<TaskRefreshResponse>({ type: "refresh_tasks" });
+    if (typeof result?.ok !== "boolean" || !Array.isArray(result.downloads)) {
+      throw new Error("Invalid task refresh response");
+    }
+    if (!result.ok && result.downloads.length === 0 && showLoading) {
+      taskList.replaceChildren(makeEmptyState(
+        "Couldn’t load recent downloads",
+        "Check the FetchX connection and try again.",
+      ));
+    } else {
+      renderTasks(result.downloads);
+      if (!result.ok) {
+        taskFeedback.textContent = "Couldn’t refresh. Showing the last available downloads.";
+        taskFeedback.className = "banner banner-error";
+        taskFeedback.setAttribute("role", "alert");
+      }
+    }
   } catch {
-    taskList.replaceChildren(makeEmptyState(
-      "Couldn’t load recent downloads",
-      "Check the FetchX connection and try again.",
-    ));
+    if (showLoading) {
+      taskList.replaceChildren(makeEmptyState(
+        "Couldn’t load recent downloads",
+        "Check the FetchX connection and try again.",
+      ));
+    } else {
+      taskFeedback.textContent = "Couldn’t refresh. Showing the list already loaded.";
+      taskFeedback.className = "banner banner-error";
+      taskFeedback.setAttribute("role", "alert");
+    }
   } finally {
     taskList.removeAttribute("aria-busy");
   }
@@ -532,16 +560,8 @@ refreshBtn.addEventListener("click", () => void refreshTasks());
 async function refreshTasks() {
   refreshBtn.disabled = true;
   refreshBtn.textContent = "Refreshing…";
-  taskList.setAttribute("aria-busy", "true");
-  taskList.replaceChildren(makeEmptyState("Refreshing recent downloads…"));
   try {
-    await sendRuntimeMessage<unknown>({ type: "refresh_tasks" });
-    await loadTasks();
-  } catch {
-    taskList.replaceChildren(makeEmptyState(
-      "Couldn't refresh recent downloads",
-      "Check the FetchX connection and try again.",
-    ));
+    await loadTasks(false);
   } finally {
     refreshBtn.disabled = false;
     refreshBtn.textContent = "Refresh";

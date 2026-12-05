@@ -9,6 +9,7 @@ Firefox uses its separate Manifest V2 package.
 - **Context menu**: right-click any link → "Send to FetchX"
 - **Popup**: paste a URL and click "Send to FetchX"
 - **Page capture**: scan the current page's links and media from the popup's Add tab
+- Refreshes recent downloads when the Tasks tab opens and keeps the last cached list visible if FetchX is unavailable
 - Select the local FetchX desktop or a configured remote FetchX server
 - Displays connection status for the selected target
 - Surface detected media in the popup and fetch/queue individual yt-dlp video formats

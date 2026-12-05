@@ -35,6 +35,7 @@ import {
   type DetectedStream,
   type MediaRequestContext,
 } from "./media-interception";
+import { parseTaskListResponse, type CachedDownload } from "./task-list";
 
 // ────────────────────────────────────────────────────────────
 // Settings (persisted in chrome.storage.local)
@@ -100,19 +101,8 @@ async function saveSettings(settings: Partial<ExtensionSettings>): Promise<Exten
 }
 
 // ────────────────────────────────────────────────────────────
-// In-memory task cache (updated after every successful add)
+// In-memory task cache (updated after each successful list refresh)
 // ────────────────────────────────────────────────────────────
-
-interface CachedDownload {
-  id: string;
-  filename: string;
-  url: string;
-  status: string;
-  downloaded_bytes: number;
-  total_bytes: number | null;
-  percentage_basis_points: number | null;
-  speed_bytes_per_second: number | null;
-}
 
 let taskCache: CachedDownload[] = [];
 const CLAIMED_DOWNLOAD_IDS_KEY = "interceptedBrowserDownloadIds";
@@ -412,10 +402,6 @@ browserApi.runtime.onMessage.addListener(
         }
         break;
 
-      case "get_tasks":
-        sendResponse(taskCache);
-        return false;
-
       case "get_settings":
         void getSettings().then(sendResponse);
         return true;
@@ -425,11 +411,11 @@ browserApi.runtime.onMessage.addListener(
         return true;
 
       case "refresh_tasks":
-        void refreshTasks().then(() => sendResponse(taskCache));
+        void refreshTasks().then((ok) => sendResponse({ ok, downloads: taskCache }));
         return true;
 
       case "target_changed":
-        void refreshTasks().then(() => sendResponse({ ok: true }));
+        void refreshTasks().then((ok) => sendResponse({ ok }));
         return true;
 
       case "get_media_for_tab":
@@ -682,23 +668,22 @@ async function handleBatchDownload(
 // Task cache refresh (asks desktop for latest download list)
 // ────────────────────────────────────────────────────────────
 
-async function refreshTasks(): Promise<void> {
+async function refreshTasks(): Promise<boolean> {
   try {
     const target = await getSelectedTarget();
+    const requestId = crypto.randomUUID();
     const response = await callTargetRpc(toRpcTarget(target), {
       jsonrpc: "2.0",
-      id: crypto.randomUUID(),
+      id: requestId,
       method: "download.list",
     });
-    if (!response.ok || !("rpc_response" in response)) return;
-    const rpcResponse = response.rpc_response as {
-      result?: { downloads?: CachedDownload[] };
-    };
-    const downloads = rpcResponse.result?.downloads;
-    if (Array.isArray(downloads)) {
-      taskCache = downloads.slice(0, 20);
-    }
-  } catch { /* optional */ }
+    const downloads = parseTaskListResponse(response, requestId);
+    if (!downloads) return false;
+    taskCache = downloads.slice(0, 20);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function toRpcTarget(target: BrowserTarget): RpcTarget {
