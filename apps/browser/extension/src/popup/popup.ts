@@ -152,9 +152,9 @@ function clearResult() {
 // ──URL / Add tab ─────────────────────────────────────────────────────────
 
 function validateUrl(url: string): string | null {
-  if (!url.trim()) return "Please enter a URL.";
-  if (!isHttpUrl(url)) return "Only HTTP and HTTPS URLs are supported.";
-  if (hasEmbeddedCredentials(url)) return "URLs with credentials are not accepted.";
+  if (!url.trim()) return "Enter a download URL.";
+  if (!isHttpUrl(url)) return "Use an HTTP or HTTPS URL.";
+  if (hasEmbeddedCredentials(url)) return "Remove the username and password from the URL.";
   return null;
 }
 
@@ -195,9 +195,9 @@ async function fillTab(): Promise<boolean> {
       urlInput.value = tab.url; clearResult(); updateSubmit();
       return true;
     } else {
-      showResult("error", "Current page is not a downloadable HTTP/HTTPS URL.");
+      showResult("error", "The current page does not have an HTTP or HTTPS URL.");
     }
-  } catch { showResult("error", "Could not read the current tab."); }
+  } catch { showResult("error", "Could not read the current page URL."); }
   return false;
 }
 
@@ -212,7 +212,7 @@ async function refreshDetectedMedia() {
     const count = Array.isArray(streams) ? streams.length : 0;
     if (count === 0) return;
     detectedMediaText.textContent =
-      `FetchX detected ${count} media stream${count === 1 ? "" : "s"} on this page.`;
+      `Detected ${count} media stream${count === 1 ? "" : "s"} on this page.`;
     detectedMedia.classList.remove("hidden");
   } catch (error) {
     console.error("Could not check for detected media", error);
@@ -458,8 +458,8 @@ function renderTasks(downloads: DL[]) {
   taskList.replaceChildren();
   if (!downloads.length) {
     taskList.append(makeEmptyState(
-      "No recent downloads",
-      "Add a link to see its progress here.",
+      "Queue is empty",
+      "Downloads sent to the selected target appear here.",
     ));
     return;
   }
@@ -521,7 +521,7 @@ async function loadTasks(showLoading = true) {
   taskFeedback.classList.add("hidden");
   taskFeedback.textContent = "";
   taskList.setAttribute("aria-busy", "true");
-  if (showLoading) taskList.replaceChildren(makeEmptyState("Loading recent downloads…"));
+  if (showLoading) taskList.replaceChildren(makeEmptyState("Loading queue…"));
   try {
     const result = await sendRuntimeMessage<TaskRefreshResponse>({ type: "refresh_tasks" });
     if (typeof result?.ok !== "boolean" || !Array.isArray(result.downloads)) {
@@ -529,8 +529,8 @@ async function loadTasks(showLoading = true) {
     }
     if (!result.ok && result.downloads.length === 0 && showLoading) {
       taskList.replaceChildren(makeEmptyState(
-        "Couldn’t load recent downloads",
-        "Check the FetchX connection and try again.",
+        "Couldn’t reach the selected target",
+        "Check the connection, then refresh the queue.",
       ));
     } else {
       renderTasks(result.downloads);
@@ -543,8 +543,8 @@ async function loadTasks(showLoading = true) {
   } catch {
     if (showLoading) {
       taskList.replaceChildren(makeEmptyState(
-        "Couldn’t load recent downloads",
-        "Check the FetchX connection and try again.",
+        "Couldn’t reach the selected target",
+        "Check the connection, then refresh the queue.",
       ));
     } else {
       taskFeedback.textContent = "Couldn’t refresh. Showing the list already loaded.";
@@ -679,7 +679,7 @@ function renderResources() {
     };
     resourceList.append(makeEmptyState(
       `No ${labels[currentFilter] ?? "resources"} found`,
-      "Try a different filter or scan the page again.",
+      "Choose another filter or scan this page again.",
     ));
     updateSelectionUI();
     return;
@@ -854,7 +854,7 @@ async function loadSettings() {
     clearSettingsFeedback();
   } catch {
     showSettingsFeedback(
-      "Could not load settings. Check the FetchX connection and retry.",
+      "Could not load extension settings. Try again.",
       "error",
     );
   } finally {
@@ -884,7 +884,7 @@ async function saveSettings() {
     closeSettings();
   } catch {
     showSettingsFeedback(
-      "Could not save settings. Check the FetchX connection and try again.",
+      "Could not save extension settings. Try again.",
       "error",
     );
   } finally {

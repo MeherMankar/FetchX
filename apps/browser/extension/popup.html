@@ -38,7 +38,7 @@
 
         <div class="add-intro">
           <h1 class="add-title">Add a download</h1>
-          <p>Paste a link or choose something from this page.</p>
+          <p>Paste a link or scan this page for files and media</p>
         </div>
 
         <div class="target-row">
@@ -52,11 +52,11 @@
             class="url-input"
             type="url"
             aria-label="Download URL"
-            placeholder="Paste a URL"
+            placeholder="Paste a download URL"
             autocomplete="off"
             spellcheck="false"
           />
-          <button id="use-tab-btn" class="btn-tab-url" title="Use current tab URL">Use tab</button>
+          <button id="use-tab-btn" class="btn-tab-url" title="Use current page URL">Use page URL</button>
         </div>
 
         <div id="media-detected" class="media-detected hidden" role="status" aria-live="polite">
@@ -92,15 +92,15 @@
         <div class="section-toolbar">
           <div class="section-copy">
             <span class="section-label">Recent downloads</span>
-            <span class="section-description">Latest activity from FetchX</span>
+            <span class="section-description">Items on the selected target</span>
           </div>
           <button id="refresh-tasks-btn" class="btn-text">Refresh</button>
         </div>
         <div id="task-feedback" class="banner hidden" role="status" aria-live="polite"></div>
         <div id="task-list" class="task-list" aria-live="polite">
           <div class="empty-state" role="status">
-            <p class="empty-title">No recent downloads</p>
-            <p class="empty-description">Add a link to see its progress here.</p>
+            <p class="empty-title">Queue is empty</p>
+            <p class="empty-description">Links sent to FetchX show up here.</p>
           </div>
         </div>
       </div>
@@ -111,7 +111,7 @@
           <div class="section-toolbar">
             <div class="section-copy">
               <span class="section-label">Page resources</span>
-              <span class="section-description">Choose files or media to add</span>
+              <span class="section-description">Choose files and media to queue</span>
             </div>
             <button id="scan-btn" class="btn-primary btn-primary-sm" type="button">
               <span>Scan page</span>
@@ -128,8 +128,8 @@
 
         <div id="scan-feedback" class="banner hidden" role="status" aria-live="polite"></div>
         <div id="scan-empty" class="scan-area">
-          <p class="scan-title">Look for downloadable content</p>
-          <p class="scan-description">FetchX scans links and media loaded on this page.</p>
+          <p class="scan-title">Find files and media</p>
+          <p class="scan-description">Scan this page for links and detected streams.</p>
         </div>
 
         <div id="resource-list" class="resource-list hidden"></div>
