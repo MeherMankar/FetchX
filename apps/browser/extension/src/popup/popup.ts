@@ -52,6 +52,7 @@ const settingsBtn    = q<HTMLButtonElement>("#settings-btn");
 const settingsPanel  = q<HTMLElement>("#settings-panel");
 const settingsClose  = q<HTMLButtonElement>("#settings-close-btn");
 const settingsSave   = q<HTMLButtonElement>("#settings-save-btn");
+const settingsFeedback = q<HTMLElement>("#settings-feedback");
 const setAutoIntercept = q<HTMLInputElement>("#set-auto-intercept");
 const setMinSize     = q<HTMLInputElement>("#set-min-size");
 const setNotif       = q<HTMLInputElement>("#set-notifications");
@@ -743,11 +744,14 @@ async function downloadSelected() {
 // ──Settings ──────────────────────────────────────────────────────────────
 
 settingsBtn.addEventListener("click", () => {
-  void loadSettings();
   settingsPanel.classList.remove("hidden");
   settingsClose.focus();
+  void loadSettings();
 });
 settingsClose.addEventListener("click", closeSettings);
+settingsPanel.addEventListener("click", (event) => {
+  if (event.target === settingsPanel) closeSettings();
+});
 
 function closeSettings() {
   settingsPanel.classList.add("hidden");
@@ -781,25 +785,77 @@ settingsPanel.addEventListener("keydown", (event: KeyboardEvent) => {
 targetSelect.addEventListener("change", () => void selectTarget(targetSelect.value));
 targetAddBtn.addEventListener("click", () => void addRemoteTarget());
 
+let settingsReady = false;
+
 async function loadSettings() {
-  const s = await sendRuntimeMessage<ExtensionSettings>({ type: "get_settings" });
-  setAutoIntercept.checked = s.autoIntercept;
-  setMinSize.value = String(s.minSizeMb);
-  setNotif.checked = s.showNotifications;
-  await loadTargets();
-  await loadRules();
+  settingsReady = false;
+  settingsSave.disabled = true;
+  settingsSave.textContent = "Loading…";
+  showSettingsFeedback("Loading settings…");
+  try {
+    const s = await sendRuntimeMessage<ExtensionSettings>({ type: "get_settings" });
+    setAutoIntercept.checked = s.autoIntercept;
+    setMinSize.value = String(s.minSizeMb);
+    setNotif.checked = s.showNotifications;
+    await loadTargets();
+    await loadRules();
+    settingsReady = true;
+    clearSettingsFeedback();
+  } catch {
+    showSettingsFeedback(
+      "Could not load settings. Check the FetchX connection and retry.",
+      "error",
+    );
+  } finally {
+    settingsSave.disabled = false;
+    settingsSave.textContent = settingsReady ? "Save" : "Retry";
+  }
 }
 
-settingsSave.addEventListener("click", () => void saveSettings());
+settingsSave.addEventListener("click", () => {
+  if (settingsReady) void saveSettings();
+  else void loadSettings();
+});
 
 async function saveSettings() {
+  if (!settingsReady) return;
   const settings: Partial<ExtensionSettings> = {
     autoIntercept: setAutoIntercept.checked,
     minSizeMb: Number(setMinSize.value) || 0,
     showNotifications: setNotif.checked,
   };
-  await sendRuntimeMessage<unknown>({ type: "save_settings", settings });
-  closeSettings();
+  settingsSave.disabled = true;
+  settingsSave.textContent = "Saving…";
+  showSettingsFeedback("Saving settings…");
+  try {
+    await sendRuntimeMessage<unknown>({ type: "save_settings", settings });
+    clearSettingsFeedback();
+    closeSettings();
+  } catch {
+    showSettingsFeedback(
+      "Could not save settings. Check the FetchX connection and try again.",
+      "error",
+    );
+  } finally {
+    if (!settingsPanel.classList.contains("hidden")) {
+      settingsSave.disabled = false;
+      settingsSave.textContent = "Save";
+    }
+  }
+}
+
+function showSettingsFeedback(message: string, kind: "status" | "error" = "status") {
+  settingsFeedback.textContent = message;
+  settingsFeedback.className = kind === "error"
+    ? "banner banner-error settings-feedback"
+    : "banner settings-feedback";
+  settingsFeedback.setAttribute("role", kind === "error" ? "alert" : "status");
+  settingsFeedback.setAttribute("aria-live", kind === "error" ? "assertive" : "polite");
+}
+
+function clearSettingsFeedback() {
+  settingsFeedback.textContent = "";
+  settingsFeedback.className = "banner settings-feedback hidden";
 }
 
 const LOCAL_TARGET: BrowserTarget = {

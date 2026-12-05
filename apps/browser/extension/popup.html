@@ -51,6 +51,7 @@
             id="url-input"
             class="url-input"
             type="url"
+            aria-label="Download URL"
             placeholder="Paste a URL"
             autocomplete="off"
             spellcheck="false"
@@ -237,7 +238,8 @@
             </div>
 
             <div class="settings-footer">
-              <button id="settings-save-btn" class="btn-primary btn-primary-sm">Save</button>
+              <div id="settings-feedback" class="banner settings-feedback hidden" role="status" aria-live="polite"></div>
+              <button id="settings-save-btn" class="btn-primary btn-primary-sm" type="button">Save</button>
             </div>
 
           </div>
