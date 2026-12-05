@@ -45,8 +45,11 @@ const taskFeedback   = q<HTMLElement>("#task-feedback");
 const refreshBtn     = q<HTMLButtonElement>("#refresh-tasks-btn");
 const scanBtn        = q<HTMLButtonElement>("#scan-btn");
 const scanEmpty      = q<HTMLElement>("#scan-empty");
+const scanTitle       = q<HTMLElement>("#scan-title");
+const scanDescription = q<HTMLElement>("#scan-description");
 const scanFeedback   = q<HTMLElement>("#scan-feedback");
 const resourceList   = q<HTMLElement>("#resource-list");
+const resourceFilters = q<HTMLElement>("#resource-filters");
 const resActions     = q<HTMLElement>("#resource-actions");
 const selectedCount  = q<HTMLElement>("#selected-count");
 const dlSelectedBtn  = q<HTMLButtonElement>("#download-selected-btn");
@@ -245,7 +248,7 @@ async function submit() {
   } catch (e) {
     showResult("error", e instanceof NativeHostError ? e.message : "Could not reach FetchX.");
   } finally {
-    btnText.textContent = "Add to FetchX";
+    btnText.textContent = "Queue in FetchX";
     updateSubmit();
   }
 }
@@ -630,7 +633,21 @@ async function scanPage() {
 
     currentResources = merged;
     selectedUrls.clear();
+    if (merged.length === 0) {
+      scanTitle.textContent = "No downloadable items found";
+      scanDescription.textContent = "Try another page or wait for page media to load.";
+      scanEmpty.classList.remove("hidden");
+      resourceFilters.classList.add("hidden");
+      resourceList.replaceChildren();
+      resourceList.classList.add("hidden");
+      updateSelectionUI();
+      return;
+    }
+
+    scanTitle.textContent = "Find files and media";
+    scanDescription.textContent = "Scan this page for links and detected streams.";
     scanEmpty.classList.add("hidden");
+    resourceFilters.classList.remove("hidden");
     resourceList.classList.remove("hidden");
     renderResources();
   } catch {
@@ -759,28 +776,28 @@ async function downloadSelected() {
       renderResources();
       showResourceFeedback(
         "success",
-        `Added ${result.added} download${result.added === 1 ? "" : "s"}. Open Tasks to view progress.`,
+        `Added ${result.added} download${result.added === 1 ? "" : "s"}. Check Queue for progress.`,
       );
     } else if (result.added === 0) {
       showResourceFeedback(
         "error",
-        `Could not confirm any of ${result.failed} downloads. Check Tasks before retrying; your selection is kept.`,
+        `Could not confirm any of ${result.failed} downloads. Check Queue before retrying; your selection is kept.`,
       );
     } else {
       selectedUrls.clear();
       renderResources();
       showResourceFeedback(
         "error",
-        `${result.added} confirmed, ${result.failed} not confirmed. Check Tasks before selecting items to retry.`,
+        `${result.added} confirmed, ${result.failed} not confirmed. Check Queue before retrying.`,
       );
     }
   } catch {
     showResourceFeedback(
       "error",
-      "Could not confirm the batch result. Check Tasks before retrying to avoid duplicate downloads.",
+      "Could not confirm the batch result. Check Queue before retrying to avoid duplicate downloads.",
     );
   } finally {
-    dlSelectedBtn.querySelector("span:last-child")!.textContent = "Download selected";
+    dlSelectedBtn.querySelector("span:last-child")!.textContent = "Queue selected";
     updateSelectionUI();
   }
 }

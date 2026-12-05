@@ -29,15 +29,15 @@
       <!-- ── Tab navigation ────────────────────────────────────── -->
       <nav class="tab-nav" role="tablist">
         <button id="tab-add-button" class="tab-btn tab-active" data-tab="add" role="tab" aria-selected="true" aria-controls="tab-add" tabindex="0">Add</button>
-        <button id="tab-tasks-button" class="tab-btn" data-tab="tasks" role="tab" aria-selected="false" aria-controls="tab-tasks" tabindex="-1">Tasks</button>
-        <button id="tab-resources-button" class="tab-btn" data-tab="resources" role="tab" aria-selected="false" aria-controls="tab-resources" tabindex="-1">Resources</button>
+        <button id="tab-tasks-button" class="tab-btn" data-tab="tasks" role="tab" aria-selected="false" aria-controls="tab-tasks" tabindex="-1">Queue</button>
+        <button id="tab-resources-button" class="tab-btn" data-tab="resources" role="tab" aria-selected="false" aria-controls="tab-resources" tabindex="-1">Page items</button>
       </nav>
 
       <!-- ── TAB: Add ──────────────────────────────────────────── -->
       <div id="tab-add" class="tab-panel" role="tabpanel" aria-labelledby="tab-add-button">
 
         <div class="add-intro">
-          <h1 class="add-title">Add a download</h1>
+          <h1 class="add-title">Queue a download</h1>
           <p>Paste a link or scan this page for files and media</p>
         </div>
 
@@ -65,7 +65,7 @@
         </div>
 
         <button id="submit-btn" class="btn-primary" type="button" disabled>
-          <span id="btn-text">Add to FetchX</span>
+          <span id="btn-text">Queue in FetchX</span>
         </button>
 
         <div class="add-tools">
@@ -91,7 +91,7 @@
       <div id="tab-tasks" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-tasks-button">
         <div class="section-toolbar">
           <div class="section-copy">
-            <span class="section-label">Recent downloads</span>
+            <span class="section-label">Transfer queue</span>
             <span class="section-description">Items on the selected target</span>
           </div>
           <button id="refresh-tasks-btn" class="btn-text">Refresh</button>
@@ -110,14 +110,14 @@
         <div class="resource-toolbar">
           <div class="section-toolbar">
             <div class="section-copy">
-              <span class="section-label">Page resources</span>
+              <span class="section-label">Items found on this page</span>
               <span class="section-description">Choose files and media to queue</span>
             </div>
             <button id="scan-btn" class="btn-primary btn-primary-sm" type="button">
               <span>Scan page</span>
             </button>
           </div>
-          <div class="filter-strip" role="group" aria-label="Filter page resources">
+          <div id="resource-filters" class="filter-strip hidden" role="group" aria-label="Filter page items">
             <button class="filter-pill active" data-filter="all" aria-pressed="true">All</button>
             <button class="filter-pill" data-filter="video" aria-pressed="false">Video</button>
             <button class="filter-pill" data-filter="audio" aria-pressed="false">Audio</button>
@@ -128,8 +128,8 @@
 
         <div id="scan-feedback" class="banner hidden" role="status" aria-live="polite"></div>
         <div id="scan-empty" class="scan-area">
-          <p class="scan-title">Find files and media</p>
-          <p class="scan-description">Scan this page for links and detected streams.</p>
+          <p id="scan-title" class="scan-title">Find files and media</p>
+          <p id="scan-description" class="scan-description">Scan this page for links and detected streams.</p>
         </div>
 
         <div id="resource-list" class="resource-list hidden"></div>
@@ -137,7 +137,7 @@
         <div id="resource-actions" class="resource-footer hidden">
           <span id="selected-count" class="sel-count">0 selected</span>
           <button id="download-selected-btn" class="btn-primary btn-primary-sm" disabled>
-            <span>Download selected</span>
+            <span>Queue selected</span>
           </button>
         </div>
       </div>
