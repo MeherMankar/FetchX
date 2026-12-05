@@ -14,6 +14,9 @@ Firefox uses its separate Manifest V2 package.
 - Displays connection status for the selected target
 - Surface detected media in the popup and fetch/queue individual yt-dlp video formats
   for the local **This PC** target
+- Automatically detect video pages and show a small, translucent, dismissible
+  in-page quality picker that stays clear of visible video players and returns
+  on page reload
 - Existing optional download interception and page-resource scanning features
 
 Remote target support only adds explicit target selection and RPC forwarding.
@@ -51,7 +54,10 @@ bearer credential to the configured server.
 The popup checks the active page for media already detected by the extension.
 Click **Choose quality** to run yt-dlp format discovery for that page; you can
 also use **Choose video quality** manually or scan its downloadable resources.
-Format selection is available for the local **This PC** target only.
+On detected video pages, the content script also fetches available formats
+automatically and displays them in an in-page FetchX picker. Choose a labelled
+quality there to add it to the queue without opening the popup. Format
+extraction and selection are available for the local **This PC** target only.
 
 The native host validates the remote server's `fetchx.rpc.v1` protocol and
 allows only `system.discover`, `download.create`, and `download.list` for this

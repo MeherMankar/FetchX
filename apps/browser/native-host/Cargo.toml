@@ -21,7 +21,6 @@ tokio = { workspace = true, features = ["rt", "net", "io-util", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
-uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }

@@ -20,9 +20,10 @@ import {
 import {
   formatIdForDownload,
   isVideoOnlyFormat,
+  parseMediaInfo,
   qualityLabelForFormat,
-} from "./media-format";
-import type { MediaFormat } from "./media-format";
+} from "../shared/media-format";
+import type { MediaFormat } from "../shared/media-format";
 import { parseBatchResult } from "./batch-result";
 import type { InterceptRule } from "../types/rules";
 
@@ -169,11 +170,6 @@ function updateSubmit() {
   const invalid = validateUrl(urlInput.value.trim()) !== null;
   submitBtn.disabled = invalid;
   fetchFormatsBtn.disabled = invalid;
-}
-
-interface MediaInfo {
-  title: string;
-  formats: MediaFormat[];
 }
 
 let availableFormats: MediaFormat[] = [];
@@ -394,28 +390,6 @@ function getRpcResponse(response: BrowserResponse): Record<string, unknown> {
     throw new Error("FetchX returned an invalid media response.");
   }
   return rpcResponse;
-}
-
-function parseMediaInfo(value: unknown): MediaInfo {
-  if (typeof value !== "object" || value === null) {
-    throw new Error("FetchX returned invalid video qualities.");
-  }
-  const candidate = value as Record<string, unknown>;
-  if (typeof candidate.title !== "string" || !Array.isArray(candidate.formats)) {
-    throw new Error("FetchX returned invalid video qualities.");
-  }
-  const formats = candidate.formats.filter((format): format is MediaFormat => {
-    if (typeof format !== "object" || format === null) return false;
-    const record = format as Record<string, unknown>;
-    const hasValidCodec = (value: unknown) =>
-      value === undefined || value === null || typeof value === "string";
-    return typeof record.format_id === "string"
-      && typeof record.label === "string"
-      && typeof record.ext === "string"
-      && hasValidCodec(record.video_codec)
-      && hasValidCodec(record.audio_codec);
-  });
-  return { title: candidate.title, formats };
 }
 
 // ──Tasks tab ─────────────────────────────────────────────────────────────

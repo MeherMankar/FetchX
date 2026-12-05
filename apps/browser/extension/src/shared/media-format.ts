@@ -6,6 +6,33 @@ export interface MediaFormat {
   audio_codec?: string | null;
 }
 
+export interface MediaInfo {
+  title: string;
+  formats: MediaFormat[];
+}
+
+export function parseMediaInfo(value: unknown): MediaInfo {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("FetchX returned invalid video qualities.");
+  }
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.title !== "string" || !Array.isArray(candidate.formats)) {
+    throw new Error("FetchX returned invalid video qualities.");
+  }
+  const formats = candidate.formats.filter((format): format is MediaFormat => {
+    if (typeof format !== "object" || format === null) return false;
+    const record = format as Record<string, unknown>;
+    const hasValidCodec = (codec: unknown) =>
+      codec === undefined || codec === null || typeof codec === "string";
+    return typeof record.format_id === "string"
+      && typeof record.label === "string"
+      && typeof record.ext === "string"
+      && hasValidCodec(record.video_codec)
+      && hasValidCodec(record.audio_codec);
+  });
+  return { title: candidate.title, formats };
+}
+
 export function qualityLabelForFormat(format: MediaFormat): string {
   const label = format.label.trim();
   if (/^audio\s+only\b/i.test(label)) return "Audio only";

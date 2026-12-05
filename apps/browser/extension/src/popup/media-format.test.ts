@@ -3,8 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   formatIdForDownload,
   isVideoOnlyFormat,
+  parseMediaInfo,
   qualityLabelForFormat,
-} from "./media-format";
+} from "../shared/media-format";
 
 describe("media format quality labels", () => {
   it("turns source resolutions into familiar quality names", () => {
@@ -33,6 +34,29 @@ describe("media format quality labels", () => {
       label: "Source preferred",
       ext: "mkv",
     })).toBe("Source preferred");
+  });
+});
+
+describe("media format response parsing", () => {
+  it("keeps valid formats and ignores malformed entries", () => {
+    expect(parseMediaInfo({
+      title: "Test video",
+      formats: [
+        { format_id: "137", label: "1920x1080", ext: "mp4", video_codec: "avc1" },
+        { format_id: 140, label: "audio", ext: "m4a" },
+      ],
+    })).toEqual({
+      title: "Test video",
+      formats: [
+        { format_id: "137", label: "1920x1080", ext: "mp4", video_codec: "avc1" },
+      ],
+    });
+  });
+
+  it("rejects malformed video metadata", () => {
+    expect(() => parseMediaInfo(null)).toThrow("FetchX returned invalid video qualities.");
+    expect(() => parseMediaInfo({ title: "Test video", formats: null }))
+      .toThrow("FetchX returned invalid video qualities.");
   });
 });
 

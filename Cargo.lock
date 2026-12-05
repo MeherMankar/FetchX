@@ -2370,13 +2370,11 @@ dependencies = [
  "fetchx-queue",
  "fetchx-remote-protocol",
  "fetchx-remote-server",
- "fetchx-scheduler",
  "fetchx-storage",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2436,7 +2434,6 @@ dependencies = [
 name = "fetchx-core-services"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "fetchx-core",
  "fetchx-downloader",
  "fetchx-media-extractor",
@@ -2457,7 +2454,6 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -2499,7 +2495,6 @@ dependencies = [
 name = "fetchx-downloader"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "audio2mp3-core",
  "base64 0.22.1",
  "digest 0.11.3",
@@ -2602,7 +2597,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -2628,7 +2622,6 @@ dependencies = [
  "fetchx-models",
  "fetchx-plugin-api",
  "reqwest 0.12.28",
- "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -2676,7 +2669,6 @@ dependencies = [
  "fetchx-storage",
  "futures-util",
  "getrandom 0.3.4",
- "hyper",
  "hyper-util",
  "reqwest 0.12.28",
  "rustls",

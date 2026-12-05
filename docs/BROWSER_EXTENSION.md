@@ -161,9 +161,10 @@ See [`apps/browser/extension/README.md`](../apps/browser/extension/README.md) an
 - The extension already has an optional browser-download interception setting.
   Phase 21I does not introduce or expand interception or download-engine behavior;
   broader browser download handling remains outside this integration phase.
-- Ordinary browser-initiated downloads use Direct HTTP. The popup also supports
-  selecting yt-dlp video formats for the local **This PC** target; remote-target
-  video format extraction is not exposed.
+- Ordinary browser-initiated downloads use Direct HTTP. The popup supports
+  selecting yt-dlp video formats, and detected video pages show an automatic
+  in-page quality picker for the local **This PC** target; remote-target video
+  format extraction is not exposed.
 - Signed release packaging and store distribution remain in Phase 26A.
 
 ## Phase 21I — Browser remote integration

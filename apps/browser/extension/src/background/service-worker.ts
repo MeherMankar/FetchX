@@ -8,6 +8,7 @@
  * 4. Download task cache for popup's task list
  */
 
+import { isError, userMessageForCode } from "../types/protocol";
 import type { BrowserErrorCode, BrowserResponse } from "../types/protocol";
 import {
   NativeHostError,
@@ -36,6 +37,17 @@ import {
   type MediaRequestContext,
 } from "./media-interception";
 import { parseTaskListResponse, type CachedDownload } from "./task-list";
+import {
+  formatIdForDownload,
+  isVideoOnlyFormat,
+  parseMediaInfo,
+  qualityLabelForFormat,
+} from "../shared/media-format";
+import type { MediaFormat } from "../shared/media-format";
+import type {
+  PageVideoDownloadResponse,
+  PageVideoFormatsResponse,
+} from "../shared/page-media";
 
 // ────────────────────────────────────────────────────────────
 // Settings (persisted in chrome.storage.local)
@@ -105,6 +117,8 @@ async function saveSettings(settings: Partial<ExtensionSettings>): Promise<Exten
 // ────────────────────────────────────────────────────────────
 
 let taskCache: CachedDownload[] = [];
+const pageVideoFormatCache = new Map<number, { pageUrl: string; formats: MediaFormat[] }>();
+const MAX_CACHED_PAGE_FORMATS = 64;
 const CLAIMED_DOWNLOAD_IDS_KEY = "interceptedBrowserDownloadIds";
 const MAX_CLAIMED_DOWNLOAD_IDS = 512;
 const claimingDownloadIds = new Set<number>();
@@ -361,10 +375,23 @@ async function claimBrowserDownloadEvent(downloadId: number): Promise<boolean> {
 interface Msg { type: string; [k: string]: unknown }
 
 browserApi.runtime.onMessage.addListener(
-  (message: unknown, _sender, sendResponse): boolean => {
+  (message: unknown, sender, sendResponse): boolean => {
     if (!isMsg(message)) { sendResponse(null); return false; }
 
     switch (message.type) {
+      case "get_page_video_formats":
+        void getPageVideoFormats(sender).then(sendResponse);
+        return true;
+
+      case "add_page_video_formats":
+        if (Array.isArray(message.format_ids)
+          && message.format_ids.every((id): id is string => typeof id === "string")) {
+          void addPageVideoFormats(sender, message.format_ids).then(sendResponse);
+          return true;
+        }
+        sendResponse({ ok: false, error: "The selected video formats are invalid." });
+        return false;
+
       case "add_download":
         if (typeof message.url === "string") {
           void handleAddDownload(message.url).then(sendResponse);
@@ -438,6 +465,183 @@ browserApi.runtime.onMessage.addListener(
     return false;
   },
 );
+
+interface ContentPageSender {
+  tab?: { id?: number; url?: string };
+  frameId?: number;
+  url?: string;
+}
+
+interface ContentPageContext {
+  tabId: number;
+  pageUrl: string;
+}
+
+function getContentPageContext(sender: ContentPageSender): ContentPageContext | null {
+  const tabId = sender.tab?.id;
+  const pageUrl = sender.url ?? sender.tab?.url;
+  if (
+    typeof tabId !== "number"
+    || !Number.isSafeInteger(tabId)
+    || (sender.frameId !== undefined && sender.frameId !== 0)
+    || !pageUrl
+    || !isHttpUrl(pageUrl)
+    || hasEmbeddedCredentials(pageUrl)
+  ) {
+    return null;
+  }
+  return { tabId, pageUrl };
+}
+
+async function getPageVideoFormats(sender: ContentPageSender): Promise<PageVideoFormatsResponse> {
+  const context = getContentPageContext(sender);
+  if (!context) {
+    return { ok: false, error: "FetchX could not identify this video page." };
+  }
+
+  try {
+    const target = await getSelectedTarget();
+    if (target.kind !== "local") {
+      return { ok: false, error: "In-page video formats currently require the This PC target." };
+    }
+
+    const requestId = crypto.randomUUID();
+    const response = await callTargetRpc(toRpcTarget(target), {
+      jsonrpc: "2.0",
+      id: requestId,
+      method: "media.extractFormats",
+      params: { url: context.pageUrl },
+    });
+    const info = parseMediaInfo(getMediaRpcResult(response, requestId));
+    pageVideoFormatCache.delete(context.tabId);
+    pageVideoFormatCache.set(context.tabId, {
+      pageUrl: context.pageUrl,
+      formats: info.formats,
+    });
+    while (pageVideoFormatCache.size > MAX_CACHED_PAGE_FORMATS) {
+      const oldestTabId = pageVideoFormatCache.keys().next().value;
+      if (oldestTabId === undefined) break;
+      pageVideoFormatCache.delete(oldestTabId);
+    }
+    return {
+      ok: true,
+      title: info.title,
+      formats: info.formats.map((format) => {
+        const extension = format.ext.trim().toUpperCase() || "File";
+        return {
+          format_id: format.format_id,
+          quality_label: qualityLabelForFormat(format),
+          details: isVideoOnlyFormat(format)
+            ? `${extension} - best available audio`
+            : extension,
+        };
+      }),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "Could not scan this video page.",
+    };
+  }
+}
+
+async function addPageVideoFormats(
+  sender: ContentPageSender,
+  formatIds: string[],
+): Promise<PageVideoDownloadResponse> {
+  const context = getContentPageContext(sender);
+  if (!context) {
+    return { ok: false, error: "FetchX could not identify this video page." };
+  }
+  if (
+    formatIds.length === 0
+    || formatIds.length > 128
+    || formatIds.some((id) => !id || id.length > 128)
+    || new Set(formatIds).size !== formatIds.length
+  ) {
+    return { ok: false, error: "The selected video formats are invalid." };
+  }
+
+  const cached = pageVideoFormatCache.get(context.tabId);
+  if (!cached || cached.pageUrl !== context.pageUrl) {
+    pageVideoFormatCache.delete(context.tabId);
+    return { ok: false, error: "Video options expired. Scan this page again." };
+  }
+
+  const formatsById = new Map(cached.formats.map((format) => [format.format_id, format]));
+  const formats = formatIds.map((id) => formatsById.get(id));
+  if (formats.some((format) => format === undefined)) {
+    return { ok: false, error: "One or more selected video options are no longer available." };
+  }
+
+  try {
+    const target = await getSelectedTarget();
+    if (target.kind !== "local") {
+      return { ok: false, error: "In-page video downloads currently require the This PC target." };
+    }
+
+    let added = 0;
+    let failed = 0;
+    let lastError: string | undefined;
+    for (let index = 0; index < formats.length; index++) {
+      const format = formats[index];
+      if (!format) continue;
+      const requestId = crypto.randomUUID();
+      try {
+        const response = await callTargetRpc(toRpcTarget(target), {
+          jsonrpc: "2.0",
+          id: requestId,
+          method: "media.addFormat",
+          params: {
+            url: context.pageUrl,
+            format_id: formatIdForDownload(format),
+            extension: format.ext,
+          },
+        });
+        getMediaRpcResult(response, requestId);
+        added++;
+      } catch (error) {
+        failed++;
+        lastError = error instanceof Error ? error.message : "FetchX could not add this format.";
+        if (error instanceof NativeHostError) {
+          failed += formats.length - index - 1;
+          break;
+        }
+      }
+    }
+    return { ok: true, added, failed, ...(lastError ? { error: lastError } : {}) };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "Could not add video formats to FetchX.",
+    };
+  }
+}
+
+function getMediaRpcResult(response: BrowserResponse, requestId: string): unknown {
+  if (isError(response)) {
+    throw new Error(userMessageForCode(response.error.code));
+  }
+  if (!("rpc_response" in response)) {
+    throw new Error("FetchX returned an invalid media response.");
+  }
+  const rpcResponse = response.rpc_response;
+  if (rpcResponse.jsonrpc !== "2.0" || rpcResponse.id !== requestId) {
+    throw new Error("FetchX returned an invalid media response.");
+  }
+  if ("error" in rpcResponse) {
+    const rpcError = rpcResponse.error;
+    const message = typeof rpcError === "object" && rpcError !== null
+      ? (rpcError as Record<string, unknown>).message
+      : undefined;
+    throw new Error(typeof message === "string" ? message : "FetchX could not process this video format.");
+  }
+  return rpcResponse.result;
+}
+
+browserApi.tabs.onRemoved.addListener((tabId) => {
+  pageVideoFormatCache.delete(tabId);
+});
 
 // ────────────────────────────────────────────────────────────
 // Core download submission
