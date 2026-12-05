@@ -112,7 +112,12 @@ fn windows_state_file_path(
 
 #[cfg(any(target_os = "linux", test))]
 fn linux_state_file_path(xdg_data_home: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
-    let base_dir = xdg_data_home.or_else(|| home.map(|path| path.join(".local").join("share")))?;
+    let base_dir = xdg_data_home
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            home.filter(|path| path.is_absolute())
+                .map(|path| path.join(".local").join("share"))
+        })?;
     Some(app_state_file(base_dir))
 }
 
@@ -189,8 +194,9 @@ mod tests {
     use std::fs::OpenOptions;
 
     use super::{
-        MAX_STATE_FILE_BYTES, StateFileError, linux_state_file_path, macos_state_file_path,
-        parse_desktop_state, read_bounded_state_file, windows_state_file_path,
+        MAX_STATE_FILE_BYTES, StateFileError, app_state_file, linux_state_file_path,
+        macos_state_file_path, parse_desktop_state, read_bounded_state_file,
+        windows_state_file_path,
     };
 
     #[cfg(unix)]
@@ -198,20 +204,30 @@ mod tests {
 
     #[test]
     fn linux_state_path_uses_app_local_data_directory() {
+        let xdg_data_home = std::env::temp_dir().join("fetchx-xdg-data");
+        let home = std::env::temp_dir().join("fetchx-home");
         assert_eq!(
-            linux_state_file_path(
-                Some(PathBuf::from("/data")),
-                Some(PathBuf::from("/home/user")),
-            ),
-            Some(PathBuf::from("/data/com.fetchx.desktop/browser-ipc.json"))
+            linux_state_file_path(Some(xdg_data_home.clone()), Some(home.clone())),
+            Some(app_state_file(xdg_data_home))
         );
         assert_eq!(
-            linux_state_file_path(None, Some(PathBuf::from("/home/user"))),
-            Some(PathBuf::from(
-                "/home/user/.local/share/com.fetchx.desktop/browser-ipc.json"
-            ))
+            linux_state_file_path(None, Some(home.clone())),
+            Some(app_state_file(home.join(".local").join("share")))
         );
         assert_eq!(linux_state_file_path(None, None), None);
+    }
+
+    #[test]
+    fn linux_state_path_ignores_relative_data_directories() {
+        let home = std::env::temp_dir().join("fetchx-home");
+        assert_eq!(
+            linux_state_file_path(Some(PathBuf::from("relative-data")), Some(home.clone())),
+            Some(app_state_file(home.join(".local").join("share")))
+        );
+        assert_eq!(
+            linux_state_file_path(Some(PathBuf::from("relative-data")), None),
+            None
+        );
     }
 
     #[test]
