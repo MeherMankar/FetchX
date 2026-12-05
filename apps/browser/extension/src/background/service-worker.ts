@@ -15,6 +15,7 @@ import {
   callTargetRpc,
   hasEmbeddedCredentials,
   isHttpUrl,
+  startNativeHostConnection,
 } from "../shared/native";
 import { browserApi } from "../shared/browser-api";
 import { PROTOCOL_VERSION } from "../types/protocol";
@@ -48,6 +49,8 @@ import type {
   PageVideoDownloadResponse,
   PageVideoFormatsResponse,
 } from "../shared/page-media";
+
+startNativeHostConnection();
 
 // ────────────────────────────────────────────────────────────
 // Settings (persisted in chrome.storage.local)

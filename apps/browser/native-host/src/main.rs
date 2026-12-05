@@ -60,83 +60,90 @@ fn main() {
         .with_ansi(false)
         .init();
 
-    let result = run_once();
+    let result = run();
     if let Err(ref e) = result {
         error!(%e, "native host error");
     }
     std::process::exit(result.map(|_| 0).unwrap_or(1));
 }
 
-fn run_once() -> Result<(), HostError> {
+fn run() -> Result<(), HostError> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = BufWriter::new(stdout.lock());
+    process_frames(&mut reader, &mut writer)
+}
 
-    // Read the request frame.
-    let frame = match read_frame(&mut reader) {
-        Ok(Some(f)) => f,
-        Ok(None) => {
-            debug!("stdin closed before request; exiting");
-            return Ok(());
-        }
-        Err(NativeMessagingError::OversizedFrame { length }) => {
-            let resp = BrowserResponse::error(
-                None,
-                BrowserErrorCode::InvalidRequest,
-                "Request exceeds the maximum allowed size.",
-            );
-            write_frame(&mut writer, &resp)?;
-            warn!(length, "oversized native messaging frame rejected");
-            return Ok(());
-        }
-        Err(e) => return Err(HostError::Framing(e)),
-    };
-
-    // Parse and validate the protocol request.
-    let request = match fetchx_browser_protocol::parse_request(&frame) {
-        Ok(r) => r,
-        Err(error_response) => {
-            write_frame(&mut writer, &error_response)?;
-            return Ok(());
-        }
-    };
-
-    info!(version = request.version, "received browser request");
-
-    // Forward to the desktop and write the response.
-    let BrowserRequest { version, body } = request;
-    let response = match body {
-        BrowserRequestBody::Rpc(rpc) => match rpc.target {
-            BrowserRpcTarget::Local => forward_to_desktop(BrowserRequest {
-                version,
-                body: BrowserRequestBody::Rpc(rpc),
-            })?,
-            BrowserRpcTarget::Remote {
-                endpoint,
-                credential_id,
-            } => remote::forward_rpc(&endpoint, &credential_id, &rpc.request),
-        },
-        BrowserRequestBody::StoreCredential(credential) => {
-            match remote::store_credential(
-                &credential.credential_id,
-                &credential.endpoint,
-                &credential.token,
-            ) {
-                Ok(()) => BrowserResponse::credential_stored(None),
-                Err(code) => credential_error(code),
+fn process_frames<R: io::Read, W: io::Write>(
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<(), HostError> {
+    loop {
+        let frame = match read_frame(reader) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                debug!("browser closed native messaging connection");
+                return Ok(());
             }
-        }
-        BrowserRequestBody::DeleteCredential(credential) => {
-            match remote::delete_credential(&credential.credential_id, &credential.endpoint) {
-                Ok(()) => BrowserResponse::credential_stored(None),
-                Err(code) => credential_error(code),
+            Err(NativeMessagingError::OversizedFrame { length }) => {
+                let response = BrowserResponse::error(
+                    None,
+                    BrowserErrorCode::InvalidRequest,
+                    "Request exceeds the maximum allowed size.",
+                );
+                write_frame(writer, &response)?;
+                warn!(
+                    length,
+                    "oversized native messaging frame rejected; closing connection"
+                );
+                return Ok(());
             }
-        }
-        body => forward_to_desktop(BrowserRequest { version, body })?,
-    };
-    write_frame(&mut writer, &response)?;
-    Ok(())
+            Err(error) => return Err(HostError::Framing(error)),
+        };
+
+        let request = match fetchx_browser_protocol::parse_request(&frame) {
+            Ok(request) => request,
+            Err(response) => {
+                write_frame(writer, &response)?;
+                continue;
+            }
+        };
+
+        info!(version = request.version, "received browser request");
+
+        let BrowserRequest { version, body } = request;
+        let response = match body {
+            BrowserRequestBody::Rpc(rpc) => match rpc.target {
+                BrowserRpcTarget::Local => forward_to_desktop(BrowserRequest {
+                    version,
+                    body: BrowserRequestBody::Rpc(rpc),
+                })?,
+                BrowserRpcTarget::Remote {
+                    endpoint,
+                    credential_id,
+                } => remote::forward_rpc(&endpoint, &credential_id, &rpc.request),
+            },
+            BrowserRequestBody::StoreCredential(credential) => {
+                match remote::store_credential(
+                    &credential.credential_id,
+                    &credential.endpoint,
+                    &credential.token,
+                ) {
+                    Ok(()) => BrowserResponse::credential_stored(None),
+                    Err(code) => credential_error(code),
+                }
+            }
+            BrowserRequestBody::DeleteCredential(credential) => {
+                match remote::delete_credential(&credential.credential_id, &credential.endpoint) {
+                    Ok(()) => BrowserResponse::credential_stored(None),
+                    Err(code) => credential_error(code),
+                }
+            }
+            body => forward_to_desktop(BrowserRequest { version, body })?,
+        };
+        write_frame(writer, &response)?;
+    }
 }
 
 fn credential_error(code: BrowserErrorCode) -> BrowserResponse {
@@ -395,16 +402,45 @@ fn launch_desktop() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
     use std::path::PathBuf;
 
-    use fetchx_browser_protocol::{BrowserResponse, BrowserRpcRequest, PROTOCOL_VERSION};
+    use fetchx_browser_protocol::{
+        BrowserResponse, BrowserRpcRequest, PROTOCOL_VERSION, read_frame,
+    };
     use fetchx_remote_protocol::{RpcId, RpcRequest};
     use tokio::io::AsyncWriteExt;
 
     use super::{
         DESKTOP_RESPONSE_TIMEOUT, DESKTOP_START_TIMEOUT, DesktopResponseReadError,
-        can_launch_desktop_for, desktop_executable_candidates, read_desktop_response,
+        can_launch_desktop_for, desktop_executable_candidates, process_frames,
+        read_desktop_response,
     };
+
+    #[test]
+    fn keeps_host_open_and_answers_multiple_requests() {
+        let payload = b"{}";
+        let mut input = Vec::new();
+        for _ in 0..2 {
+            input.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            input.extend_from_slice(payload);
+        }
+
+        let mut reader = Cursor::new(input);
+        let mut output = Vec::new();
+        process_frames(&mut reader, &mut output).expect("process request stream");
+
+        let mut responses = Cursor::new(output);
+        for _ in 0..2 {
+            let frame = read_frame(&mut responses)
+                .expect("read response frame")
+                .expect("response frame exists");
+            let response: serde_json::Value =
+                serde_json::from_slice(&frame).expect("response is JSON");
+            assert_eq!(response["ok"], false);
+        }
+        assert!(read_frame(&mut responses).expect("read EOF").is_none());
+    }
 
     #[test]
     fn desktop_response_budget_covers_media_extraction_and_cold_start() {

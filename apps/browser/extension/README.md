@@ -24,6 +24,8 @@ Firefox uses its separate Manifest V2 package.
 Remote target support only adds explicit target selection and RPC forwarding.
 Firefox uses the same browser-interception and native messaging behavior via a
 small browser API adapter; download logic remains shared.
+The background context connects to the native host automatically and
+reconnects if the host exits unexpectedly.
 
 The extension does not download files itself or access browser passwords. It
 uses the browser's cookie and request-header APIs to preserve the context needed

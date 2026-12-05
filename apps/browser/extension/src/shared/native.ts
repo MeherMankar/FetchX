@@ -1,10 +1,9 @@
 /**
  * Typed Native Messaging client.
  *
- * Connects to the FetchX native host, sends one request, and returns
- * the response. Each call opens a fresh port because the native host handles
- * one request and exits; this works in both Chromium service workers and
- * Firefox background scripts.
+ * Keeps one Native Messaging port open and serializes requests over it. The
+ * background context opens the connection on startup; popup calls can also
+ * establish it on demand.
  *
  * Security:
  * - The host is identified by the registered native messaging host name.
@@ -31,6 +30,22 @@ export const NATIVE_HOST_NAME = "com.fetchx.native_host";
 
 /** Maximum time to wait for a response from the native host (milliseconds). */
 const RESPONSE_TIMEOUT_MS = 70_000;
+const RECONNECT_BASE_DELAY_MS = 1_000;
+const RECONNECT_MAX_DELAY_MS = 30_000;
+
+interface PendingRequest {
+  request: BrowserRequest;
+  resolve: (response: BrowserResponse) => void;
+  reject: (error: NativeHostError) => void;
+  timeoutId?: ReturnType<typeof setTimeout>;
+}
+
+let nativePort: NativePort | null = null;
+let activeRequest: PendingRequest | null = null;
+const pendingRequests: PendingRequest[] = [];
+let keepConnectionOpen = false;
+let reconnectAttempt = 0;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
 export class NativeHostError extends Error {
   constructor(
@@ -44,83 +59,173 @@ export class NativeHostError extends Error {
 }
 
 /**
- * Sends a single request to the FetchX native host and returns the
- * response.  Throws {@link NativeHostError} on timeout, disconnection, or
- * if the response shape is unexpected.
+ * Sends a request through the persistent native host connection. Requests are
+ * serialized because the native-messaging protocol does not attach request IDs
+ * to every response.
  *
  * Never uses eval() or executes any data received from the host.
  */
 export async function sendToNativeHost(request: BrowserRequest): Promise<BrowserResponse> {
   return new Promise<BrowserResponse>((resolve, reject) => {
-    let port: NativePort;
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    let settled = false;
-
-    const cleanup = (disconnectPort = true) => {
-      if (timeoutId !== undefined) clearTimeout(timeoutId);
-      if (disconnectPort) {
-        try { port.disconnect(); } catch { /* ignore */ }
-      }
-    };
-
-    try {
-      port = connectNative(NATIVE_HOST_NAME);
-    } catch (err) {
-      reject(new NativeHostError("Could not connect to FetchX native host.", err));
-      return;
-    }
-
-    timeoutId = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new NativeHostError("Native host did not respond in time.", undefined, true));
-    }, RESPONSE_TIMEOUT_MS);
-
-    port.onDisconnect.addListener(() => {
-      const firefoxError = "error" in port ? port.error : undefined;
-      const runtimeError = typeof browser === "undefined" ? chrome.runtime.lastError : undefined;
-      if (settled) return;
-      settled = true;
-      cleanup(false);
-      const errorMessage = firefoxError?.message ?? runtimeError?.message;
-      const hostUnavailable = isNativeHostUnavailableError(errorMessage);
-      reject(
-        new NativeHostError(
-          errorMessage
-            ?? "FetchX's native host stopped before replying. Make sure FetchX is running, repair the native host in Settings → Browser extensions, then restart your browser.",
-          undefined,
-          !hostUnavailable,
-        ),
-      );
-    });
-
-    port.onMessage.addListener((message: unknown) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (!isValidResponse(message)) {
-        reject(
-          new NativeHostError(
-            "Native host returned an unexpected response shape.",
-            undefined,
-            true,
-          ),
-        );
-        return;
-      }
-      resolve(message);
-    });
-
-    try {
-      port.postMessage(request);
-    } catch (error) {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new NativeHostError("Could not send the request to the native host.", error, true));
-    }
+    pendingRequests.push({ request, resolve, reject });
+    processNextRequest();
   });
+}
+
+/**
+ * Opens the persistent connection when the extension background starts.
+ * Native Messaging itself is initiated by the extension; the host cannot
+ * attach to a browser extension without this call.
+ */
+export function startNativeHostConnection(): void {
+  keepConnectionOpen = true;
+  try {
+    getNativePort();
+  } catch (error) {
+    console.warn("Could not connect to FetchX native host.", error);
+    if (!isKnownNativeHostUnavailableError(error)) scheduleReconnect();
+  }
+}
+
+function getNativePort(): NativePort {
+  if (nativePort) return nativePort;
+  if (reconnectTimer !== undefined) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+
+  const port = connectNative(NATIVE_HOST_NAME);
+  nativePort = port;
+  port.onMessage.addListener((message: unknown) => {
+    handleNativeMessage(port, message);
+  });
+  port.onDisconnect.addListener(() => {
+    handleNativeDisconnect(port);
+  });
+  return port;
+}
+
+function processNextRequest(): void {
+  if (activeRequest || pendingRequests.length === 0) return;
+
+  let port: NativePort;
+  try {
+    port = getNativePort();
+  } catch (error) {
+    rejectPendingRequests(new NativeHostError("Could not connect to FetchX native host.", error));
+    if (keepConnectionOpen && !isKnownNativeHostUnavailableError(error)) scheduleReconnect();
+    return;
+  }
+
+  const pending = pendingRequests.shift();
+  if (!pending) return;
+  activeRequest = pending;
+  pending.timeoutId = setTimeout(() => {
+    if (activeRequest !== pending) return;
+    activeRequest = null;
+    pending.reject(new NativeHostError("Native host did not respond in time.", undefined, true));
+    retirePort(port);
+    if (keepConnectionOpen || pendingRequests.length > 0) scheduleReconnect();
+  }, RESPONSE_TIMEOUT_MS);
+
+  try {
+    port.postMessage(pending.request);
+  } catch (error) {
+    clearTimeout(pending.timeoutId);
+    activeRequest = null;
+    pending.reject(new NativeHostError("Could not send the request to the native host.", error, true));
+    retirePort(port);
+    if (keepConnectionOpen || pendingRequests.length > 0) scheduleReconnect();
+  }
+}
+
+function handleNativeMessage(port: NativePort, message: unknown): void {
+  if (nativePort !== port) return;
+  const pending = activeRequest;
+  if (!pending) {
+    console.error("FetchX native host sent a response without a pending request.");
+    retirePort(port);
+    if (keepConnectionOpen) scheduleReconnect();
+    return;
+  }
+
+  clearTimeout(pending.timeoutId);
+  activeRequest = null;
+  reconnectAttempt = 0;
+  if (!isValidResponse(message)) {
+    pending.reject(
+      new NativeHostError("Native host returned an unexpected response shape.", undefined, true),
+    );
+  } else {
+    pending.resolve(message);
+  }
+  processNextRequest();
+}
+
+function handleNativeDisconnect(port: NativePort): void {
+  if (nativePort !== port) return;
+  nativePort = null;
+
+  const firefoxError = "error" in port ? port.error : undefined;
+  const runtimeError = typeof browser === "undefined" ? chrome.runtime.lastError : undefined;
+  const errorMessage = firefoxError?.message ?? runtimeError?.message;
+  const hostUnavailable = isNativeHostUnavailableError(errorMessage);
+  const error = new NativeHostError(
+    errorMessage
+      ?? "FetchX's native host stopped before replying. Make sure FetchX is running, repair the native host in Settings → Browser extensions, then restart your browser.",
+    undefined,
+    !hostUnavailable,
+  );
+
+  if (activeRequest) {
+    clearTimeout(activeRequest.timeoutId);
+    activeRequest.reject(error);
+    activeRequest = null;
+  }
+
+  if (hostUnavailable) {
+    rejectPendingRequests(error);
+    return;
+  }
+  if (keepConnectionOpen || pendingRequests.length > 0) scheduleReconnect();
+}
+
+function retirePort(port: NativePort): void {
+  if (nativePort === port) nativePort = null;
+  try {
+    port.disconnect();
+  } catch {
+    // The browser may already have disconnected the port.
+  }
+}
+
+function rejectPendingRequests(error: NativeHostError): void {
+  for (const pending of pendingRequests.splice(0)) pending.reject(error);
+}
+
+function isKnownNativeHostUnavailableError(error: unknown): boolean {
+  return error instanceof Error && isNativeHostUnavailableError(error.message);
+}
+
+function scheduleReconnect(): void {
+  if ((!keepConnectionOpen && pendingRequests.length === 0) || reconnectTimer !== undefined) {
+    return;
+  }
+  const delay = Math.min(
+    RECONNECT_BASE_DELAY_MS * (2 ** reconnectAttempt),
+    RECONNECT_MAX_DELAY_MS,
+  );
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = undefined;
+    try {
+      getNativePort();
+      processNextRequest();
+    } catch (error) {
+      console.warn("Could not reconnect to FetchX native host.", error);
+      scheduleReconnect();
+    }
+  }, delay);
 }
 
 export async function callTargetRpc(
