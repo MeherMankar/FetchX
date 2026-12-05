@@ -89,33 +89,45 @@
       <!-- ── TAB: Tasks ─────────────────────────────────────────── -->
       <div id="tab-tasks" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-tasks-button">
         <div class="section-toolbar">
-          <span class="section-label">Recent downloads</span>
+          <div class="section-copy">
+            <span class="section-label">Recent downloads</span>
+            <span class="section-description">Latest activity from FetchX</span>
+          </div>
           <button id="refresh-tasks-btn" class="btn-text">Refresh</button>
         </div>
         <div id="task-list" class="task-list">
-          <div class="empty-state">
-            <p>No downloads yet</p>
+          <div class="empty-state" role="status">
+            <p class="empty-title">No recent downloads</p>
+            <p class="empty-description">Add a link to see its progress here.</p>
           </div>
         </div>
       </div>
 
       <!-- ── TAB: Resources ────────────────────────────────────── -->
       <div id="tab-resources" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-resources-button">
-        <div class="section-toolbar">
-          <span class="section-label">Page resources</span>
-          <div class="filter-strip">
-            <button class="filter-pill active" data-filter="all">All</button>
-            <button class="filter-pill" data-filter="video">Video</button>
-            <button class="filter-pill" data-filter="audio">Audio</button>
-            <button class="filter-pill" data-filter="image">Image</button>
-            <button class="filter-pill" data-filter="file">File</button>
+        <div class="resource-toolbar">
+          <div class="section-toolbar">
+            <div class="section-copy">
+              <span class="section-label">Page resources</span>
+              <span class="section-description">Choose files or media to add</span>
+            </div>
+            <button id="scan-btn" class="btn-primary btn-primary-sm" type="button">
+              <span>Scan page</span>
+            </button>
+          </div>
+          <div class="filter-strip" role="group" aria-label="Filter page resources">
+            <button class="filter-pill active" data-filter="all" aria-pressed="true">All</button>
+            <button class="filter-pill" data-filter="video" aria-pressed="false">Video</button>
+            <button class="filter-pill" data-filter="audio" aria-pressed="false">Audio</button>
+            <button class="filter-pill" data-filter="image" aria-pressed="false">Image</button>
+            <button class="filter-pill" data-filter="file" aria-pressed="false">File</button>
           </div>
         </div>
 
+        <div id="scan-feedback" class="banner hidden" role="status" aria-live="polite"></div>
         <div id="scan-empty" class="scan-area">
-          <button id="scan-btn" class="btn-primary">
-            <span>Scan this page</span>
-          </button>
+          <p class="scan-title">Look for downloadable content</p>
+          <p class="scan-description">FetchX scans links and media loaded on this page.</p>
         </div>
 
         <div id="resource-list" class="resource-list hidden"></div>
@@ -129,11 +141,11 @@
       </div>
 
       <!-- ── Settings overlay ──────────────────────────────────── -->
-      <div id="settings-panel" class="settings-overlay hidden">
+      <div id="settings-panel" class="settings-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div class="settings-sheet">
 
           <div class="settings-head">
-            <span class="settings-title">Settings</span>
+            <span id="settings-title" class="settings-title">Settings</span>
             <button id="settings-close-btn" class="btn-ghost">Close</button>
           </div>
 
@@ -146,15 +158,15 @@
                 <div id="target-list" class="target-cards"></div>
 
                 <div class="form-row">
-                  <span class="form-label-sm">Name</span>
+                  <label class="form-label-sm" for="target-name">Name</label>
                   <input id="target-name" type="text" class="field" maxlength="64" autocomplete="off" placeholder="Home server" />
                 </div>
                 <div class="form-row">
-                  <span class="form-label-sm">HTTPS URL</span>
+                  <label class="form-label-sm" for="target-endpoint">HTTPS URL</label>
                   <input id="target-endpoint" type="url" class="field" autocomplete="url" placeholder="https://fetchx.example.com" />
                 </div>
                 <div class="form-row">
-                  <span class="form-label-sm">Bearer token</span>
+                  <label class="form-label-sm" for="target-token">Bearer token</label>
                   <input id="target-token" type="password" class="field" autocomplete="new-password" />
                 </div>
 
@@ -170,15 +182,15 @@
               <div class="settings-section-title">Behaviour</div>
               <div class="settings-inner">
                 <div class="form-row">
-                  <span class="form-label">Auto-intercept downloads</span>
+                  <label class="form-label" for="set-auto-intercept">Auto-intercept downloads</label>
                   <input id="set-auto-intercept" type="checkbox" class="toggle" />
                 </div>
                 <div class="form-row">
-                  <span class="form-label">Minimum file size (MB)</span>
+                  <label class="form-label" for="set-min-size">Minimum file size (MB)</label>
                   <input id="set-min-size" type="number" min="0" max="10240" class="field-num" />
                 </div>
                 <div class="form-row">
-                  <span class="form-label">Show notifications</span>
+                  <label class="form-label" for="set-notifications">Show notifications</label>
                   <input id="set-notifications" type="checkbox" class="toggle" />
                 </div>
               </div>
@@ -194,11 +206,11 @@
 
                 <div id="rule-add-form" class="rule-add-form hidden">
                   <div class="form-row">
-                    <span class="form-label-sm">Name</span>
+                    <label class="form-label-sm" for="rule-name">Name</label>
                     <input id="rule-name" type="text" class="field" maxlength="64" autocomplete="off" placeholder="e.g. Block YouTube" />
                   </div>
                   <div class="form-row">
-                    <span class="form-label-sm">Match by</span>
+                    <label class="form-label-sm" for="rule-match-type">Match by</label>
                     <select id="rule-match-type" class="field">
                       <option value="domain">Domain</option>
                       <option value="url_pattern">URL pattern</option>
@@ -206,11 +218,11 @@
                     </select>
                   </div>
                   <div class="form-row">
-                    <span class="form-label-sm">Value</span>
+                    <label class="form-label-sm" for="rule-match-value">Value</label>
                     <input id="rule-match-value" type="text" class="field" autocomplete="off" placeholder="e.g. youtube.com" />
                   </div>
                   <div class="form-row">
-                    <span class="form-label-sm">Action</span>
+                    <label class="form-label-sm" for="rule-action">Action</label>
                     <select id="rule-action" class="field">
                       <option value="never_intercept">Never intercept</option>
                       <option value="always_intercept">Always intercept</option>

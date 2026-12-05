@@ -43,6 +43,7 @@ const taskList       = q<HTMLElement>("#task-list");
 const refreshBtn     = q<HTMLButtonElement>("#refresh-tasks-btn");
 const scanBtn        = q<HTMLButtonElement>("#scan-btn");
 const scanEmpty      = q<HTMLElement>("#scan-empty");
+const scanFeedback   = q<HTMLElement>("#scan-feedback");
 const resourceList   = q<HTMLElement>("#resource-list");
 const resActions     = q<HTMLElement>("#resource-actions");
 const selectedCount  = q<HTMLElement>("#selected-count");
@@ -398,19 +399,30 @@ interface DL {
   speed_bytes_per_second: number | null;
 }
 
-function makeEmptyState(text: string): HTMLDivElement {
+function makeEmptyState(title: string, description?: string): HTMLDivElement {
   const div = document.createElement("div");
   div.className = "empty-state";
-  const p = document.createElement("p");
-  p.textContent = text;
-  div.append(p);
+  div.setAttribute("role", "status");
+  const heading = document.createElement("p");
+  heading.className = "empty-title";
+  heading.textContent = title;
+  div.append(heading);
+  if (description) {
+    const detail = document.createElement("p");
+    detail.className = "empty-description";
+    detail.textContent = description;
+    div.append(detail);
+  }
   return div;
 }
 
 function renderTasks(downloads: DL[]) {
   taskList.replaceChildren();
   if (!downloads.length) {
-    taskList.append(makeEmptyState("No downloads yet"));
+    taskList.append(makeEmptyState(
+      "No recent downloads",
+      "Add a link to see its progress here.",
+    ));
     return;
   }
   for (const d of downloads) {
@@ -449,7 +461,8 @@ function renderTasks(downloads: DL[]) {
     sizeSpan.textContent = sizeInfo;
     const speedSpan = document.createElement("span");
     speedSpan.textContent = speed;
-    metaEl.append(sizeSpan, speedSpan);
+    metaEl.append(sizeSpan);
+    if (speed) metaEl.append(speedSpan);
     body.append(metaEl);
 
     if (pct != null && d.status === "downloading") {
@@ -467,12 +480,15 @@ function renderTasks(downloads: DL[]) {
 }
 
 async function loadTasks() {
-  taskList.replaceChildren(makeEmptyState("Loading…"));
+  taskList.replaceChildren(makeEmptyState("Loading recent downloads…"));
   try {
     const tasks = await sendRuntimeMessage<DL[]>({ type: "get_tasks" });
     renderTasks(Array.isArray(tasks) ? tasks : []);
   } catch {
-    taskList.replaceChildren(makeEmptyState("Could not load tasks"));
+    taskList.replaceChildren(makeEmptyState(
+      "Couldn’t load recent downloads",
+      "Check the FetchX connection and try again.",
+    ));
   }
 }
 
@@ -495,8 +511,12 @@ const selectedUrls = new Set<string>();
 
 document.querySelectorAll<HTMLButtonElement>(".filter-pill").forEach((btn) => {
   btn.addEventListener("click", () => {
-    document.querySelectorAll(".filter-pill").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll<HTMLButtonElement>(".filter-pill").forEach((b) => {
+      b.classList.remove("active");
+      b.setAttribute("aria-pressed", "false");
+    });
     btn.classList.add("active");
+    btn.setAttribute("aria-pressed", "true");
     currentFilter = btn.dataset.filter ?? "all";
     renderResources();
   });
@@ -507,6 +527,9 @@ scanBtn.addEventListener("click", () => void scanPage());
 async function scanPage() {
   scanBtn.querySelector("span:last-child")!.textContent = "Scanning…";
   scanBtn.disabled = true;
+  scanFeedback.textContent = "";
+  scanFeedback.className = "banner hidden";
+  scanFeedback.setAttribute("role", "status");
   try {
     const [tab] = await browserApi.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) throw new Error("No active tab");
@@ -536,12 +559,12 @@ async function scanPage() {
     resourceList.classList.remove("hidden");
     renderResources();
   } catch {
-    scanBtn.querySelector("span:last-child")!.textContent = "Scan this page";
+    scanFeedback.textContent = "Could not scan this page. Reload it and try again.";
+    scanFeedback.className = "banner banner-error";
+    scanFeedback.setAttribute("role", "alert");
+  } finally {
+    scanBtn.querySelector("span:last-child")!.textContent = "Scan page";
     scanBtn.disabled = false;
-    scanEmpty.replaceChildren();
-    const p = document.createElement("p");
-    p.textContent = "Could not scan this page. Reload the page and try again.";
-    scanEmpty.append(p);
   }
 }
 
@@ -572,8 +595,17 @@ function renderResources() {
   resourceList.replaceChildren();
 
   if (!filtered.length) {
-    const label = currentFilter === "all" ? "" : `${currentFilter} `;
-    resourceList.append(makeEmptyState(`No ${label}resources found`));
+    const labels: Record<string, string> = {
+      all: "resources",
+      video: "videos",
+      audio: "audio",
+      image: "images",
+      file: "files",
+    };
+    resourceList.append(makeEmptyState(
+      `No ${labels[currentFilter] ?? "resources"} found`,
+      "Try a different filter or scan the page again.",
+    ));
     updateSelectionUI();
     return;
   }
@@ -605,7 +637,18 @@ function renderResources() {
     nameSpan.title = r.url;
     nameSpan.textContent = r.label;
 
-    label.append(cb, typeSpan, nameSpan);
+    const originSpan = document.createElement("span");
+    originSpan.className = "resource-origin";
+    try {
+      originSpan.textContent = new URL(r.url).hostname;
+    } catch {
+      originSpan.textContent = r.url;
+    }
+
+    const copy = document.createElement("span");
+    copy.className = "resource-copy";
+    copy.append(nameSpan, originSpan);
+    label.append(cb, typeSpan, copy);
     resourceList.append(label);
   }
 
@@ -647,8 +690,42 @@ async function downloadSelected() {
 
 // ──Settings ──────────────────────────────────────────────────────────────
 
-settingsBtn.addEventListener("click", () => { void loadSettings(); settingsPanel.classList.remove("hidden"); });
-settingsClose.addEventListener("click", () => settingsPanel.classList.add("hidden"));
+settingsBtn.addEventListener("click", () => {
+  void loadSettings();
+  settingsPanel.classList.remove("hidden");
+  settingsClose.focus();
+});
+settingsClose.addEventListener("click", closeSettings);
+
+function closeSettings() {
+  settingsPanel.classList.add("hidden");
+  settingsBtn.focus();
+}
+
+settingsPanel.addEventListener("keydown", (event: KeyboardEvent) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeSettings();
+    return;
+  }
+  if (event.key !== "Tab") return;
+
+  const focusable = Array.from(settingsPanel.querySelectorAll<HTMLElement>(
+    'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+  )).filter((element) => !element.closest(".hidden"));
+  if (!focusable.length) return;
+
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+});
+
 targetSelect.addEventListener("change", () => void selectTarget(targetSelect.value));
 targetAddBtn.addEventListener("click", () => void addRemoteTarget());
 
@@ -670,7 +747,7 @@ async function saveSettings() {
     showNotifications: setNotif.checked,
   };
   await sendRuntimeMessage<unknown>({ type: "save_settings", settings });
-  settingsPanel.classList.add("hidden");
+  closeSettings();
 }
 
 const LOCAL_TARGET: BrowserTarget = {
