@@ -11,6 +11,7 @@ import type {
   PageVideoDownloadResponse,
   PageVideoFormatOption,
   PageVideoFormatsResponse,
+  PageVideoPickerResponse,
 } from "../shared/page-media";
 
 interface ResourceItem {
@@ -105,12 +106,12 @@ function scanResources(): ResourceItem[] {
 // Listen for messages from the popup / background
 (typeof browser === "undefined" ? chrome.runtime : browser.runtime).onMessage.addListener(
   (message: unknown, _sender, sendResponse): boolean => {
-    if (
-      typeof message === "object" &&
-      message !== null &&
-      (message as { type?: string }).type === "scan_resources"
-    ) {
+    if (typeof message !== "object" || message === null) return false;
+    const type = (message as { type?: string }).type;
+    if (type === "scan_resources") {
       sendResponse(scanResources());
+    } else if (type === "open_page_video_picker") {
+      sendResponse(openPageVideoPicker());
     }
     return false;
   },
@@ -483,14 +484,38 @@ function createPageVideoWidget(pageUrl: string, generation: number): PageVideoWi
   return widget;
 }
 
-function setPageVideoPanelOpen(widget: PageVideoWidget, open: boolean): void {
+function setPageVideoPanelOpen(widget: PageVideoWidget, open: boolean): boolean {
   if (open && !positionPageVideoWidget(widget, true)) {
     widget.trigger.title = "Move the video player to make room for FetchX options.";
-    return;
+    return false;
   }
   widget.panel.hidden = !open;
   widget.trigger.setAttribute("aria-expanded", String(open));
   if (!open) positionPageVideoWidget(widget, false);
+  return true;
+}
+
+function openPageVideoPicker(): PageVideoPickerResponse {
+  const pageUrl = location.href;
+  if (!isSafePageUrl(pageUrl) || !hasVideoCandidate()) {
+    return { ok: false, error: "No supported video was found on this page." };
+  }
+  dismissedPageUrl = null;
+  let widget = pageVideoWidget;
+  if (!widget || widget.pageUrl !== pageUrl) {
+    pageVideoWidget?.host.remove();
+    scannedPageUrl = pageUrl;
+    widget = createPageVideoWidget(pageUrl, ++pageScanGeneration);
+    pageVideoWidget = widget;
+    void loadPageVideoFormats(widget);
+  } else if (widget.state === "error") {
+    widget.generation = ++pageScanGeneration;
+    void loadPageVideoFormats(widget);
+  }
+  if (!setPageVideoPanelOpen(widget, true)) {
+    return { ok: false, error: "Move the video player to make room for FetchX options." };
+  }
+  return { ok: true };
 }
 
 function positionPageVideoWidget(widget: PageVideoWidget, includePanel: boolean): boolean {

@@ -7,6 +7,8 @@ Firefox uses its separate Manifest V2 package.
 ## Features
 
 - **Context menu**: right-click any link → "Send to FetchX"
+- **Video context menu**: right-click a video and choose "Download video
+  with FetchX" to open the in-page quality picker
 - **Popup**: paste a URL and click "Send to FetchX"
 - **Page capture**: scan the current page's links and media from the popup's Add tab
 - Refreshes recent downloads when the Tasks tab opens and keeps the last cached list visible if FetchX is unavailable

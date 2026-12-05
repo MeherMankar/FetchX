@@ -172,6 +172,7 @@ browserApi.tabs.onRemoved.addListener((tabId) => {
 
 const MENU_LINK = "md-link";
 const MENU_PAGE = "md-page";
+const MENU_VIDEO = "md-video";
 
 browserApi.runtime.onInstalled.addListener(() => {
   void browserApi.storage.local.get("browserTargets").then((stored) => {
@@ -190,10 +191,43 @@ browserApi.runtime.onInstalled.addListener(() => {
       title: "Download page URL with FetchX",
       contexts: ["page"],
     });
+    browserApi.contextMenus.create({
+      id: MENU_VIDEO,
+      title: "Download video with FetchX",
+      contexts: ["video"],
+    });
   });
 });
 
 browserApi.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId === MENU_VIDEO) {
+    if (typeof tab?.id !== "number") {
+      notify("FetchX", "Could not identify the video tab.");
+      return;
+    }
+    try {
+      const response: unknown = await browserApi.tabs.sendMessage(
+        tab.id,
+        { type: "open_page_video_picker" },
+      );
+      if (
+        typeof response === "object"
+        && response !== null
+        && (response as Record<string, unknown>).ok === true
+      ) return;
+      const error = typeof response === "object" && response !== null
+        ? (response as Record<string, unknown>).error
+        : undefined;
+      notify(
+        "FetchX",
+        typeof error === "string" ? error : "Could not open video options on this page.",
+      );
+    } catch {
+      notify("FetchX", "Reload the video page and try again.");
+    }
+    return;
+  }
+
   const url = info.linkUrl ?? info.pageUrl;
   if (!url) return;
   const context = await captureDownloadContext(url, info.pageUrl ?? tab?.url);

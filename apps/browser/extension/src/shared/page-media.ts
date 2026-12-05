@@ -5,8 +5,13 @@ export interface PageVideoFormatOption {
 }
 
 export type PageMediaMessage =
+  | { type: "open_page_video_picker" }
   | { type: "get_page_video_formats" }
   | { type: "add_page_video_formats"; format_ids: string[] };
+
+export type PageVideoPickerResponse =
+  | { ok: true }
+  | { ok: false; error: string };
 
 export type PageVideoFormatsResponse =
   | { ok: true; title: string; formats: PageVideoFormatOption[] }
