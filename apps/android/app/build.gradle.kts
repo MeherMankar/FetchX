@@ -19,6 +19,7 @@ val appVersion = providers.gradleProperty("appVersion").orElse("0.0.0-dev").get(
 val appVersionCode = providers.gradleProperty("appVersionCode").orElse("1").get().toInt()
 android {
     namespace = "dev.fetchx.app"
+    testBuildType = "phase30Test"
     compileSdk {
         version = release(37) {
             minorApiLevel = 2

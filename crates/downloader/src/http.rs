@@ -3045,7 +3045,23 @@ fn ipv6_embedded_ipv4_is_unsafe(ipv6: std::net::Ipv6Addr) -> bool {
 
 /// Validates and canonicalizes a direct HTTP/HTTPS source URL for application adapters.
 pub fn validate_http_source_url(source: &str) -> Result<String, DownloadEngineError> {
-    parse_http_url(source).map(|url| url.to_string())
+    #[cfg(feature = "phase30-android-test-local-http")]
+    let allow_loopback = Url::parse(source)
+        .ok()
+        .and_then(|url| {
+            url.host_str().and_then(|host| {
+                host.strip_prefix('[')
+                    .and_then(|host| host.strip_suffix(']'))
+                    .unwrap_or(host)
+                    .parse::<IpAddr>()
+                    .ok()
+            })
+        })
+        .is_some_and(|address| address.is_loopback());
+    #[cfg(not(feature = "phase30-android-test-local-http"))]
+    let allow_loopback = false;
+
+    parse_http_url_with_private_policy(source, allow_loopback).map(|url| url.to_string())
 }
 
 /// Builds an HTTP client pinned to the validated public addresses for `source`.
@@ -4196,7 +4212,15 @@ mod tests {
             "http://[64:ff9b::7f00:1]/",
             "http://[2002:7f00:1::]/",
         ] {
-            assert!(validate_http_source_url(source).is_err(), "{source}");
+            let loopback = matches!(
+                source,
+                "http://127.0.0.1/" | "http://127.0.0.2/" | "http://[::1]/"
+            );
+            assert_eq!(
+                validate_http_source_url(source).is_ok(),
+                cfg!(feature = "phase30-android-test-local-http") && loopback,
+                "{source}"
+            );
         }
         assert!(validate_http_source_url("https://example.com/file.bin").is_ok());
         assert!(validate_http_source_url("http://[::ffff:8.8.8.8]/").is_ok());

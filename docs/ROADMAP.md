@@ -2009,21 +2009,28 @@ Run it from the repository root with
 `.\scripts\android\phase30-download-recovery.ps1 -Serial <device-serial>`.
 It prepares a partial localhost HTTP transfer, force-stops and relaunches the
 isolated `phase30Test` app, then checks the resumed Range offset, completed
-payload, and SHA-256. The harness has not yet been run on a device. In this
-environment, native bridge assembly stopped in `rquickjs-sys` bindgen because
-the selected Windows clang could not find `stdbool.h`; the Gradle APK attempt
-was independently blocked by `java.util.zip.ZipException: zip file is empty`,
-and `adb devices -l` reported no connected target. Therefore the Android
-recovery gap remains unverified.
-Its loopback exception is forwarded only through the dedicated Android test
-bridge feature and a temporary JNI directory for the debug-derived test build;
-the release bridge keeps the existing private-address checks.
+payload, and SHA-256. On the connected V2135 running Android 13 (API 33), the
+instrumentation passed (1 test, 0 failures). The persisted partial file was
+1,048,576 bytes; after force-stop and relaunch, the fixture observed
+`Range: bytes=1048576-`. The completed output was 3,145,728 bytes and matched
+SHA-256 `a1feacf0d812ba4d0b0e463ed45bbd583cea1de55c54693116754b30b5794745`.
+This verifies the active DirectHTTP worker's process-restart recovery on this
+device and fixture; it does not establish coverage across Android versions or
+real network/filesystem failures.
 
-The CoreServices-level DirectHTTP process-restart regression is now covered by
-the test above. Remaining validation gaps include Windows-app and
-Android-active-worker recovery, remote/RPC completion, real filesystem
-permission/disk-full failures, and live peer transfer; this test does not
-establish those platform or failure conditions.
+The test-only Android bridge compiled for `aarch64-linux-android`; Gradle
+assembled both isolated APKs and compiled the Android test sources. The
+dedicated Android-test Cargo feature permits literal loopback URLs only for the
+instrumentation fixture and is injected into the debug-derived build through a
+temporary JNI directory. Normal builds retain the existing private-address
+validation.
+
+The CoreServices-level DirectHTTP process-restart regression remains covered by
+its dedicated test; this Android run adds active-worker process-restart
+validation. Remaining gaps include Windows-app recovery, remote/RPC completion,
+real filesystem permission/disk-full failures, and live peer transfer. Broader
+Android device/OS coverage and real network or filesystem failure scenarios
+remain unverified.
 
 Current implementation also coordinates bounded HTTP 429/503 cooldowns by
 origin across DirectHTTP, HLS, and engine selection, and reconciles verified

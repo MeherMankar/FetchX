@@ -12,6 +12,15 @@ abstract class GenerateUniFfiKotlinBindings : Exec() {
 
 val repositoryRoot = rootProject.projectDir.resolve("../..").canonicalFile
 val bindingOutputDirectory = layout.buildDirectory.dir("generated/uniffi/kotlin")
+val phase30TestJniLibsDirectory = providers.gradleProperty("phase30TestJniLibs")
+    .orNull
+    ?.let { file(it) }
+    ?.also { directory ->
+        require(directory.isDirectory) {
+            "phase30TestJniLibs must point to a built test-only JNI library directory."
+        }
+    }
+
 val generateUniFfiKotlinBindings = tasks.register<GenerateUniFfiKotlinBindings>("generateUniFfiKotlinBindings") {
     val udlFile = repositoryRoot.resolve("crates/android-bridge/uniffi/android_bridge.udl")
     val configFile = repositoryRoot.resolve("crates/android-bridge/uniffi.toml")
@@ -88,18 +97,13 @@ android {
             // are not checked in — only .gitkeep placeholders.
             jniLibs.directories += "src/main/jniLibs"
         }
+        getByName("debug") {
+            phase30TestJniLibsDirectory?.let { jniLibs.directories.add(it.absolutePath) }
+        }
         getByName("androidTest") {
             assets.directories.add(repositoryRoot.resolve("migrations").absolutePath)
         }
     }
-}
-
-providers.gradleProperty("phase30TestJniLibs").orNull?.let { testJniLibs ->
-    val testJniLibsDirectory = file(testJniLibs)
-    require(testJniLibsDirectory.isDirectory) {
-        "phase30TestJniLibs must point to a built test-only JNI library directory."
-    }
-    android.sourceSets.getByName("debug").jniLibs.srcDir(testJniLibsDirectory)
 }
 
 androidComponents {

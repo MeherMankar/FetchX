@@ -9,6 +9,7 @@ $ErrorActionPreference = "Stop"
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $androidRoot = Join-Path $repositoryRoot "apps\android"
 $gradle = Join-Path $androidRoot "gradlew.bat"
+$gradleUserHome = Join-Path $repositoryRoot "target\android-recovery-gradle-home"
 $appPackage = "dev.fetchx.app.phase30test"
 $testPackage = "$appPackage.test"
 $testRunner = "$testPackage/androidx.test.runner.AndroidJUnitRunner"
@@ -20,10 +21,26 @@ if ($null -eq $adbCommand) {
     throw "adb.exe is not on PATH. Install Android platform-tools or add adb.exe to PATH."
 }
 $adbPath = $adbCommand.Source
-$tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("fetchx-phase30-" + [guid]::NewGuid().ToString("N"))
+$tempRoot = Join-Path $repositoryRoot ("target\phase30-recovery-" + [guid]::NewGuid().ToString("N"))
 $serverJob = $null
 $reverseAdded = $false
 $appInstalled = $false
+$runSucceeded = $false
+$nativeBuildEnvironment = @{}
+$nativeBuildEnvironmentCaptured = $false
+$nativeBuildEnvironmentNames = @(
+    "ANDROID_NDK_HOME",
+    "ANDROID_NDK_ROOT",
+    "BINDGEN_EXTRA_CLANG_ARGS",
+    "JAVA_TOOL_OPTIONS",
+    "CLANG_PATH",
+    "CC_aarch64_linux_android",
+    "CXX_aarch64_linux_android",
+    "AR_aarch64_linux_android",
+    "CC_x86_64_linux_android",
+    "CXX_x86_64_linux_android",
+    "AR_x86_64_linux_android"
+)
 $releasePath = Join-Path $tempRoot "release-server"
 $jobErrorPath = Join-Path $tempRoot "server-error.txt"
 $requestLogPath = Join-Path $tempRoot "requests.log"
@@ -42,8 +59,14 @@ function Invoke-Adb {
         $adbArguments += @("-s", $Serial)
     }
     $adbArguments += $Arguments
-    $output = & $adbPath @adbArguments 2>&1
-    $exitCode = $LASTEXITCODE
+    $previousErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = & $adbPath @adbArguments 2>&1
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
     if ($exitCode -ne 0 -and -not $AllowFailure) {
         throw "adb $($Arguments -join ' ') failed ($exitCode): $($output -join "`n")"
     }
@@ -82,12 +105,38 @@ function Start-Instrumentation {
     }
     $arguments += $testRunner
     $argumentLine = ($arguments | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join " "
-    return Start-Process -FilePath $adbPath `
-        -ArgumentList $argumentLine `
-        -RedirectStandardOutput $OutputPath `
-        -RedirectStandardError $ErrorPath `
-        -PassThru `
-        -WindowStyle Hidden
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $adbPath
+    $startInfo.Arguments = $argumentLine
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    if (-not $process.Start()) {
+        throw "Could not start adb instrumentation phase '$Phase'."
+    }
+    $process | Add-Member -NotePropertyName OutputPath -NotePropertyValue $OutputPath
+    $process | Add-Member -NotePropertyName ErrorPath -NotePropertyValue $ErrorPath
+    $process | Add-Member -NotePropertyName OutputTask -NotePropertyValue $process.StandardOutput.ReadToEndAsync()
+    $process | Add-Member -NotePropertyName ErrorTask -NotePropertyValue $process.StandardError.ReadToEndAsync()
+    return $process
+}
+
+function Complete-Instrumentation {
+    param([System.Diagnostics.Process]$Instrumentation)
+
+    $Instrumentation.WaitForExit()
+    [System.IO.File]::WriteAllText(
+        $Instrumentation.OutputPath,
+        $Instrumentation.OutputTask.GetAwaiter().GetResult()
+    )
+    [System.IO.File]::WriteAllText(
+        $Instrumentation.ErrorPath,
+        $Instrumentation.ErrorTask.GetAwaiter().GetResult()
+    )
+    return $Instrumentation.ExitCode
 }
 
 function Wait-ForMarker {
@@ -106,6 +155,7 @@ function Wait-ForMarker {
         }
         $Instrumentation.Refresh()
         if ($Instrumentation.HasExited) {
+            Complete-Instrumentation $Instrumentation | Out-Null
             $stdoutPath = Join-Path $tempRoot "prepare.stdout"
             $stderrPath = Join-Path $tempRoot "prepare.stderr"
             $stdout = if (Test-Path $stdoutPath) {
@@ -161,20 +211,135 @@ try {
 
     $nativeJniLibs = Join-Path $tempRoot "phase30Test-jniLibs"
     New-Item -Path $nativeJniLibs -ItemType Directory | Out-Null
-    & cargo ndk -t $deviceAbi -o $nativeJniLibs build `
-        -p fetchx-android-bridge `
+    foreach ($name in $nativeBuildEnvironmentNames) {
+        $nativeBuildEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+    }
+    $nativeBuildEnvironmentCaptured = $true
+    $ndkRoot = if ($env:ANDROID_NDK_HOME) {
+        $env:ANDROID_NDK_HOME
+    } elseif ($env:ANDROID_NDK_ROOT) {
+        $env:ANDROID_NDK_ROOT
+    } else {
+        $sdkRoot = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { $env:ANDROID_HOME }
+        if ([string]::IsNullOrWhiteSpace($sdkRoot)) {
+            throw "Set ANDROID_NDK_HOME or ANDROID_SDK_ROOT before running the Android recovery harness."
+        }
+        Join-Path $sdkRoot "ndk\27.2.12479018"
+    }
+    if (-not (Test-Path $ndkRoot)) {
+        throw "Android NDK not found at $ndkRoot."
+    }
+    $env:ANDROID_NDK_HOME = $ndkRoot
+    $env:ANDROID_NDK_ROOT = $ndkRoot
+    $clangResourceRoot = Join-Path $ndkRoot "toolchains\llvm\prebuilt\windows-x86_64\lib\clang"
+    $clangResource = Get-ChildItem -LiteralPath $clangResourceRoot -Directory |
+        Where-Object { $_.Name -match '^\d+(\.\d+)*$' } |
+        Sort-Object {
+            $versionParts = @($_.Name.Split("."))
+            while ($versionParts.Count -lt 2) {
+                $versionParts += "0"
+            }
+            [version]($versionParts -join ".")
+        } -Descending |
+        Select-Object -First 1
+    if ($null -eq $clangResource) {
+        throw "Could not locate NDK clang resource headers under $clangResourceRoot."
+    }
+    $clangInclude = Join-Path $clangResource.FullName "include"
+    if (-not (Test-Path (Join-Path $clangInclude "stdbool.h"))) {
+        throw "NDK standard C headers are missing under $clangInclude."
+    }
+    $ndkBin = Join-Path $ndkRoot "toolchains\llvm\prebuilt\windows-x86_64\bin"
+    $env:CLANG_PATH = Join-Path $ndkBin "clang.exe"
+    $env:BINDGEN_EXTRA_CLANG_ARGS = "-I$clangInclude"
+    if ($deviceAbi -eq "arm64-v8a") {
+        $targetTriple = "aarch64-linux-android"
+        $ccVariable = "CC_aarch64_linux_android"
+        $cxxVariable = "CXX_aarch64_linux_android"
+        $arVariable = "AR_aarch64_linux_android"
+        $compilerPrefix = "aarch64-linux-android33"
+    } else {
+        $targetTriple = "x86_64-linux-android"
+        $ccVariable = "CC_x86_64_linux_android"
+        $cxxVariable = "CXX_x86_64_linux_android"
+        $arVariable = "AR_x86_64_linux_android"
+        $compilerPrefix = "x86_64-linux-android33"
+    }
+    [Environment]::SetEnvironmentVariable(
+        $ccVariable,
+        (Join-Path $ndkBin "$compilerPrefix-clang.cmd"),
+        "Process"
+    )
+    [Environment]::SetEnvironmentVariable(
+        $cxxVariable,
+        (Join-Path $ndkBin "$compilerPrefix-clang++.cmd"),
+        "Process"
+    )
+    [Environment]::SetEnvironmentVariable(
+        $arVariable,
+        (Join-Path $ndkBin "llvm-ar.exe"),
+        "Process"
+    )
+    & cargo build --target $targetTriple -p fetchx-android-bridge `
         --features phase30-android-test-local-http
     if ($LASTEXITCODE -ne 0) {
-        throw "Test-only Android bridge build failed; inspect the cargo-ndk output above."
+        throw "Test-only Android bridge build failed; inspect the Cargo output above."
     }
-    $nativeLibrary = Join-Path (Join-Path $nativeJniLibs $deviceAbi) "libfetchx_android_bridge.so"
-    if (-not (Test-Path $nativeLibrary)) {
-        throw "Test-only Android bridge build did not produce $nativeLibrary."
+    $compiledLibrary = Join-Path $repositoryRoot "target\$targetTriple\debug\libfetchx_android_bridge.so"
+    if (-not (Test-Path $compiledLibrary)) {
+        throw "Test-only Android bridge build did not produce $compiledLibrary."
     }
+    $abiDirectory = Join-Path $nativeJniLibs $deviceAbi
+    New-Item -Path $abiDirectory -ItemType Directory | Out-Null
+    Copy-Item -LiteralPath $compiledLibrary -Destination (Join-Path $abiDirectory "libfetchx_android_bridge.so")
+    $libcxx = Join-Path $ndkRoot "toolchains\llvm\prebuilt\windows-x86_64\sysroot\usr\lib\$targetTriple\libc++_shared.so"
+    if (-not (Test-Path $libcxx)) {
+        $libcxx = Join-Path $ndkRoot "sources\cxx-stl\llvm-libc++\libs\$deviceAbi\libc++_shared.so"
+    }
+    if (-not (Test-Path $libcxx)) {
+        throw "Could not find libc++_shared.so for $deviceAbi in the Android NDK."
+    }
+    Copy-Item -LiteralPath $libcxx -Destination (Join-Path $abiDirectory "libc++_shared.so")
 
     Push-Location $androidRoot
     try {
-        & $gradle :app:assemblePhase30Test :app:assemblePhase30TestAndroidTest "-Pphase30TestJniLibs=$nativeJniLibs"
+        $sharedGradleHome = if ($env:GRADLE_USER_HOME) {
+            $env:GRADLE_USER_HOME
+        } else {
+            Join-Path $env:USERPROFILE ".gradle"
+        }
+        New-Item -Path (Join-Path $gradleUserHome "caches") -ItemType Directory -Force | Out-Null
+        New-Item -Path (Join-Path $gradleUserHome "wrapper") -ItemType Directory -Force | Out-Null
+        $sharedModuleCache = Join-Path $sharedGradleHome "caches\modules-2"
+        $moduleCache = Join-Path $gradleUserHome "caches\modules-2"
+        if (Test-Path $moduleCache) {
+            $moduleCacheItem = Get-Item -LiteralPath $moduleCache -Force
+            if (($moduleCacheItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                $linkTarget = [System.IO.Path]::GetFullPath([string]$moduleCacheItem.Target)
+                $expectedTarget = [System.IO.Path]::GetFullPath($sharedModuleCache)
+                if ($linkTarget -ine $expectedTarget) {
+                    throw "Refusing to replace unexpected Gradle module-cache link '$moduleCache' -> '$linkTarget'."
+                }
+                [System.IO.Directory]::Delete($moduleCache, $false)
+            }
+        }
+        if (-not (Test-Path $moduleCache)) {
+            New-Item -Path $moduleCache -ItemType Directory | Out-Null
+        }
+        foreach ($cache in @(
+            @{
+                Link = Join-Path $gradleUserHome "wrapper\dists"
+                Target = Join-Path $sharedGradleHome "wrapper\dists"
+            }
+        )) {
+            if (-not (Test-Path $cache.Link) -and (Test-Path $cache.Target)) {
+                New-Item -Path $cache.Link -ItemType Junction -Target $cache.Target | Out-Null
+            }
+        }
+        $env:JAVA_TOOL_OPTIONS = "$($env:JAVA_TOOL_OPTIONS) -Djava.net.preferIPv4Stack=true -Djava.net.preferIPv6Addresses=false".Trim()
+        & $gradle --gradle-user-home $gradleUserHome `
+            :app:assemblePhase30Test :app:assemblePhase30TestAndroidTest `
+            "-Pphase30TestJniLibs=$nativeJniLibs"
         if ($LASTEXITCODE -ne 0) {
             throw "Android phase30Test APK assembly failed with exit code $LASTEXITCODE."
         }
@@ -364,6 +529,7 @@ try {
 
     Invoke-Adb @("shell", "am", "force-stop", $appPackage) | Out-Null
     [System.IO.File]::WriteAllText($releasePath, "resume")
+    Invoke-Adb @("shell", "am", "start", "-n", "$appPackage/dev.fetchx.app.MainActivity") | Out-Null
     $prepare.Refresh()
     if (-not $prepare.HasExited) {
         Wait-Process -Id $prepare.Id -Timeout 15 -ErrorAction SilentlyContinue
@@ -390,13 +556,15 @@ try {
         Stop-Process -Id $verify.Id -Force
         throw "Verify instrumentation exceeded $TimeoutSeconds seconds."
     }
-    if ($verify.ExitCode -ne 0) {
+    $verifyExitCode = Complete-Instrumentation $verify
+    if ($verifyExitCode -ne 0) {
         $stdout = if (Test-Path $verifyOutput) { Get-Content $verifyOutput -Raw } else { "" }
         $stderr = if (Test-Path $verifyError) { Get-Content $verifyError -Raw } else { "" }
-        throw "Verify instrumentation failed ($($verify.ExitCode)).`n$stdout`n$stderr"
+        throw "Verify instrumentation failed ($verifyExitCode).`n$stdout`n$stderr"
     }
 
     Write-Host "PASS: Android process restart resumed at byte $($marker.partialBytes), completed $($payload.Length) bytes, and verified SHA-256 $expectedHash."
+    $runSucceeded = $true
 } finally {
     if ($null -ne $serverJob) {
         if (-not (Test-Path $releasePath)) {
@@ -413,7 +581,14 @@ try {
     if ($reverseAdded) {
         Invoke-Adb @("reverse", "--remove", "tcp:$Port") -AllowFailure | Out-Null
     }
-    if (Test-Path $tempRoot) {
+    if ($nativeBuildEnvironmentCaptured) {
+        foreach ($name in $nativeBuildEnvironmentNames) {
+            [Environment]::SetEnvironmentVariable($name, $nativeBuildEnvironment[$name], "Process")
+        }
+    }
+    if ($runSucceeded -and (Test-Path $tempRoot)) {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force
+    } elseif (Test-Path $tempRoot) {
+        Write-Warning "Recovery run did not complete; diagnostics preserved at $tempRoot."
     }
 }
