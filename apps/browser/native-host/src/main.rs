@@ -38,7 +38,7 @@ use fetchx_browser_protocol::{
 };
 use fetchx_remote_protocol::DOWNLOAD_CREATE;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     time::{sleep, timeout},
 };
@@ -49,6 +49,9 @@ mod remote;
 
 const DESKTOP_START_TIMEOUT: Duration = Duration::from_secs(20);
 const DESKTOP_START_POLL_INTERVAL: Duration = Duration::from_millis(250);
+// Media extraction defaults to 30 seconds; keep cold start plus response
+// within the extension's 70-second limit.
+const DESKTOP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(40);
 
 fn main() {
     // All diagnostics to stderr — stdout is protocol traffic only.
@@ -227,56 +230,42 @@ fn forward_to_desktop(request: BrowserRequest) -> Result<BrowserResponse, HostEr
             .map_err(HostError::Io)?;
         stream.write_all(&json).await.map_err(HostError::Io)?;
 
-        // Read the response length prefix.
-        let mut len_buf = [0u8; 4];
-        match timeout(
-            std::time::Duration::from_secs(10),
-            stream.read_exact(&mut len_buf),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => {
-                warn!(%e, "could not read response from desktop");
-                return Ok(response_error(
+        match read_desktop_response(&mut stream, DESKTOP_RESPONSE_TIMEOUT).await {
+            Ok(response) => Ok(response),
+            Err(DesktopResponseReadError::Length(error)) => {
+                warn!(%error, "could not read response from desktop");
+                Ok(response_error(
                     may_have_created_download,
                     BrowserErrorCode::DesktopUnavailable,
                     "FetchX did not return a response.",
-                ));
+                ))
             }
-            Err(_) => {
-                return Ok(response_error(
+            Err(DesktopResponseReadError::Body(error)) => {
+                warn!(%error, "could not read response body from desktop");
+                Ok(response_error(
                     may_have_created_download,
                     BrowserErrorCode::DesktopUnavailable,
-                    "FetchX did not return a response.",
-                ));
+                    "FetchX did not return a complete response.",
+                ))
             }
-        }
-
-        let resp_len = u32::from_le_bytes(len_buf) as usize;
-        if resp_len > fetchx_browser_protocol::MAX_MESSAGE_BYTES as usize {
-            error!(resp_len, "desktop returned oversized response");
-            return Ok(response_error(
-                may_have_created_download,
-                BrowserErrorCode::IncompatibleServer,
-                "FetchX returned an invalid response.",
-            ));
-        }
-
-        let mut resp_buf = vec![0u8; resp_len];
-        if let Err(e) = stream.read_exact(&mut resp_buf).await {
-            warn!(%e, "could not read response body from desktop");
-            return Ok(response_error(
-                may_have_created_download,
-                BrowserErrorCode::DesktopUnavailable,
-                "FetchX did not return a complete response.",
-            ));
-        }
-
-        match serde_json::from_slice::<BrowserResponse>(&resp_buf) {
-            Ok(r) => Ok(r),
-            Err(e) => {
-                error!(%e, "desktop returned unrecognised response");
+            Err(DesktopResponseReadError::Timeout) => {
+                warn!("timed out waiting for desktop response");
+                Ok(response_error(
+                    may_have_created_download,
+                    BrowserErrorCode::DesktopUnavailable,
+                    "FetchX did not return a response in time.",
+                ))
+            }
+            Err(DesktopResponseReadError::Oversized(length)) => {
+                error!(length, "desktop returned oversized response");
+                Ok(response_error(
+                    may_have_created_download,
+                    BrowserErrorCode::IncompatibleServer,
+                    "FetchX returned an invalid response.",
+                ))
+            }
+            Err(DesktopResponseReadError::Invalid(error)) => {
+                error!(%error, "desktop returned unrecognised response");
                 Ok(response_error(
                     may_have_created_download,
                     BrowserErrorCode::InternalError,
@@ -285,6 +274,41 @@ fn forward_to_desktop(request: BrowserRequest) -> Result<BrowserResponse, HostEr
             }
         }
     })
+}
+
+#[derive(Debug)]
+enum DesktopResponseReadError {
+    Timeout,
+    Length(io::Error),
+    Oversized(usize),
+    Body(io::Error),
+    Invalid(serde_json::Error),
+}
+
+async fn read_desktop_response<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    response_timeout: Duration,
+) -> Result<BrowserResponse, DesktopResponseReadError> {
+    timeout(response_timeout, async {
+        let mut len_buf = [0u8; 4];
+        stream
+            .read_exact(&mut len_buf)
+            .await
+            .map_err(DesktopResponseReadError::Length)?;
+        let length = u32::from_le_bytes(len_buf) as usize;
+        if length > fetchx_browser_protocol::MAX_MESSAGE_BYTES as usize {
+            return Err(DesktopResponseReadError::Oversized(length));
+        }
+
+        let mut response_buf = vec![0u8; length];
+        stream
+            .read_exact(&mut response_buf)
+            .await
+            .map_err(DesktopResponseReadError::Body)?;
+        serde_json::from_slice(&response_buf).map_err(DesktopResponseReadError::Invalid)
+    })
+    .await
+    .map_err(|_| DesktopResponseReadError::Timeout)?
 }
 
 fn can_launch_desktop_for(request: &BrowserRequest) -> bool {
@@ -378,10 +402,87 @@ fn launch_desktop() -> Result<(), String> {
 mod tests {
     use std::path::PathBuf;
 
-    use fetchx_browser_protocol::{BrowserRpcRequest, PROTOCOL_VERSION};
+    use fetchx_browser_protocol::{BrowserResponse, BrowserRpcRequest, PROTOCOL_VERSION};
     use fetchx_remote_protocol::{RpcId, RpcRequest};
+    use tokio::io::AsyncWriteExt;
 
-    use super::{can_launch_desktop_for, desktop_executable_candidates};
+    use super::{
+        DESKTOP_RESPONSE_TIMEOUT, DESKTOP_START_TIMEOUT, DesktopResponseReadError,
+        can_launch_desktop_for, desktop_executable_candidates, read_desktop_response,
+    };
+
+    #[test]
+    fn desktop_response_budget_covers_media_extraction_and_cold_start() {
+        assert!(DESKTOP_RESPONSE_TIMEOUT > std::time::Duration::from_secs(30));
+        assert!(
+            DESKTOP_START_TIMEOUT + DESKTOP_RESPONSE_TIMEOUT < std::time::Duration::from_secs(70)
+        );
+    }
+
+    #[test]
+    fn reads_complete_response_within_timeout_including_delayed_body() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let (mut client, mut server) = tokio::io::duplex(256);
+            let response = BrowserResponse::pong(None, "test".to_owned());
+            let response_bytes = serde_json::to_vec(&response).expect("serialize response");
+            let response_length = (response_bytes.len() as u32).to_le_bytes();
+            let writer = tokio::spawn(async move {
+                server
+                    .write_all(&response_length)
+                    .await
+                    .expect("write response length");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                server
+                    .write_all(&response_bytes)
+                    .await
+                    .expect("write response body");
+            });
+
+            let received =
+                read_desktop_response(&mut client, std::time::Duration::from_millis(200))
+                    .await
+                    .expect("read response");
+            writer.await.expect("writer task");
+            assert_eq!(received, response);
+        });
+    }
+
+    #[test]
+    fn times_out_if_desktop_stalls_after_response_length() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let (mut client, mut server) = tokio::io::duplex(256);
+            let response_bytes =
+                serde_json::to_vec(&BrowserResponse::pong(None, "test".to_owned()))
+                    .expect("serialize response");
+            let response_length = (response_bytes.len() as u32).to_le_bytes();
+            let writer = tokio::spawn(async move {
+                server
+                    .write_all(&response_length)
+                    .await
+                    .expect("write response length");
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                server
+                    .write_all(&response_bytes)
+                    .await
+                    .expect("write response body");
+            });
+
+            let result =
+                read_desktop_response(&mut client, std::time::Duration::from_millis(5)).await;
+            writer.await.expect("writer task");
+            assert!(matches!(result, Err(DesktopResponseReadError::Timeout)));
+        });
+    }
 
     fn local_rpc(method: &str) -> super::BrowserRequest {
         super::BrowserRequest {
