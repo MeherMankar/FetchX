@@ -19,6 +19,7 @@ import {
 } from "../background/media-interception";
 import { formatIdForDownload, isVideoOnlyFormat } from "./media-format";
 import type { MediaFormat } from "./media-format";
+import { parseBatchResult } from "./batch-result";
 import type { InterceptRule } from "../types/rules";
 
 // ──DOM refs ──────────────────────────────────────────────────────────────
@@ -141,7 +142,7 @@ function setStatus(state: "checking" | "connected" | "disconnected", label?: str
 
 function showResult(kind: "success" | "error", msg: string) {
   resultBanner.textContent = msg;
-  resultBanner.className = `banner ${kind}`;
+  resultBanner.className = `banner banner-${kind}`;
 }
 function clearResult() {
   resultBanner.className = "banner hidden";
@@ -603,6 +604,7 @@ async function scanPage() {
   scanFeedback.textContent = "";
   scanFeedback.className = "banner hidden";
   scanFeedback.setAttribute("role", "status");
+  scanFeedback.setAttribute("aria-live", "polite");
   try {
     const [tab] = await browserApi.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) throw new Error("No active tab");
@@ -742,23 +744,52 @@ async function downloadSelected() {
   dlSelectedBtn.disabled = true;
   dlSelectedBtn.querySelector("span:last-child")!.textContent = "Sending…";
   try {
-    const result = await sendRuntimeMessage<{ added: number; failed: number }>({
+    const downloads = currentResources
+      .filter((resource) => selectedUrls.has(resource.url))
+      .map(({ url, context }) => context ? { url, context } : { url });
+    const response = await sendRuntimeMessage<unknown>({
       type: "add_batch",
-      downloads: currentResources
-        .filter((resource) => selectedUrls.has(resource.url))
-        .map(({ url, context }) => context ? { url, context } : { url }),
+      downloads,
     });
-    selectedUrls.clear();
-    renderResources();
-    const msg = result.failed === 0
-      ? `${result.added} download${result.added === 1 ? "" : "s"} added`
-      : `${result.added} added, ${result.failed} failed`;
-    showResult(result.failed === 0 ? "success" : "error", msg);
-    document.querySelector<HTMLButtonElement>('[data-tab="tasks"]')?.click();
+    const result = parseBatchResult(response, downloads.length);
+    if (!result) throw new Error("Invalid batch result");
+
+    if (result.failed === 0) {
+      selectedUrls.clear();
+      renderResources();
+      showResourceFeedback(
+        "success",
+        `Added ${result.added} download${result.added === 1 ? "" : "s"}. Open Tasks to view progress.`,
+      );
+    } else if (result.added === 0) {
+      showResourceFeedback(
+        "error",
+        `Could not confirm any of ${result.failed} downloads. Check Tasks before retrying; your selection is kept.`,
+      );
+    } else {
+      selectedUrls.clear();
+      renderResources();
+      showResourceFeedback(
+        "error",
+        `${result.added} confirmed, ${result.failed} not confirmed. Check Tasks before selecting items to retry.`,
+      );
+    }
+  } catch {
+    showResourceFeedback(
+      "error",
+      "Could not confirm the batch result. Check Tasks before retrying to avoid duplicate downloads.",
+    );
   } finally {
     dlSelectedBtn.querySelector("span:last-child")!.textContent = "Download selected";
     updateSelectionUI();
   }
+}
+
+function showResourceFeedback(kind: "success" | "error", message: string) {
+  scanFeedback.textContent = message;
+  scanFeedback.className = `banner banner-${kind}`;
+  scanFeedback.setAttribute("role", kind === "error" ? "alert" : "status");
+  scanFeedback.setAttribute("aria-live", kind === "error" ? "assertive" : "polite");
 }
 
 // ──Settings ──────────────────────────────────────────────────────────────
@@ -1082,7 +1113,7 @@ function isBrowserTarget(
 
 function showTargetResult(kind: "success" | "error", message: string) {
   targetResult.textContent = message;
-  targetResult.className = `banner ${kind}`;
+  targetResult.className = `banner banner-${kind}`;
 }
 
 // ──Helpers ───────────────────────────────────────────────────────────────
