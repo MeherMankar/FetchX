@@ -14,10 +14,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -47,6 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.fetchx.core.download.DownloadState
 import dev.fetchx.core.download.TorrentMetadata
 import java.io.IOException
 import java.io.File
@@ -97,6 +101,9 @@ fun DownloadsScreen(
         failedDownloads.size,
         cancelledDownloads.size,
     )
+    val activeSpeed = activeDownloads.sumOf { item ->
+        (item.state as? DownloadState.Active)?.speedBytesPerSec ?: 0L
+    }
     val reservedFileNames = remember(allDownloads) {
         allDownloads.flatMap { item ->
             listOf(item.fileName, File(item.destinationPath).name)
@@ -207,6 +214,14 @@ fun DownloadsScreen(
                 }
             }
 
+            DownloadOverviewCard(
+                activeCount = activeDownloads.size,
+                queuedCount = queuedDownloads.size,
+                activeSpeed = activeSpeed,
+                onOpenActive = { selectedTab = if (activeDownloads.isNotEmpty()) 1 else 2 },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -293,8 +308,11 @@ fun DownloadsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                                 textAlign = TextAlign.Center,
                             )
-                            Button(onClick = onBrowseWeb) {
-                                Text("Browse the web")
+                            Button(onClick = { showAddDialog = true }) {
+                                Text("Add a link")
+                            }
+                            TextButton(onClick = onBrowseWeb) {
+                                Text("Open browser")
                             }
                         }
                     }
@@ -433,3 +451,60 @@ private val VIDEO_EXTENSIONS = setOf(
 
 private fun isVideoFile(fileName: String): Boolean =
     fileName.substringAfterLast('.', "").lowercase() in VIDEO_EXTENSIONS
+
+@Composable
+private fun DownloadOverviewCard(
+    activeCount: Int,
+    queuedCount: Int,
+    activeSpeed: Long,
+    onOpenActive: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = colorScheme.primaryContainer),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 18.dp, top = 16.dp, end = 12.dp, bottom = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Current activity",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                )
+                Text(
+                    text = when {
+                        activeCount > 0 && activeSpeed > 0L -> formatSpeed(activeSpeed)
+                        activeCount > 0 -> "In progress"
+                        else -> "No active transfers"
+                    },
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colorScheme.onPrimaryContainer,
+                )
+                Text(
+                    text = if (activeCount > 0) {
+                        "$activeCount active · $queuedCount queued"
+                    } else if (queuedCount > 0) {
+                        "$queuedCount waiting in queue"
+                    } else {
+                        "Your next file will appear here"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                )
+            }
+            if (activeCount > 0 || queuedCount > 0) {
+                TextButton(onClick = onOpenActive) {
+                    Text(if (activeCount > 0) "Activity" else "Queue")
+                }
+            }
+        }
+    }
+}

@@ -2,6 +2,7 @@
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MoreVert
@@ -293,7 +294,7 @@ fun AppNavigation(initialUrl: String? = null, pendingIntentUrl: androidx.compose
                                     launchSingleTop = true
                                 }
                             },
-                            icon = { Icon(Icons.Default.FileDownload, contentDescription = "History") },
+                            icon = { Icon(Icons.Default.History, contentDescription = "History") },
                             label = { Text("History") },
                         )
                         NavigationBarItem(
