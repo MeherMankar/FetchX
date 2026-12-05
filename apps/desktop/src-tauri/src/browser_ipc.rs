@@ -21,7 +21,10 @@
 //! The native messaging host reads this file to learn where to connect.
 //! The file is removed when the server shuts down.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use fetchx_browser_protocol::{
     BrowserErrorCode, BrowserRequest, BrowserRequestBody, BrowserResponse, MAX_MESSAGE_BYTES,
@@ -85,7 +88,7 @@ impl BrowserIpcServer {
         };
         let json =
             serde_json::to_string(&state).map_err(|e| BrowserIpcError::StateFile(e.to_string()))?;
-        tokio::fs::write(&state_file, json.as_bytes())
+        write_state_file(&state_file, json.as_bytes())
             .await
             .map_err(|e| BrowserIpcError::StateFile(e.to_string()))?;
 
@@ -429,6 +432,24 @@ async fn send_response(
     Ok(())
 }
 
+#[cfg(unix)]
+async fn write_state_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true).mode(0o600);
+    let mut file = options.open(path).await?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .await?;
+    file.write_all(contents).await?;
+    file.sync_all().await
+}
+
+#[cfg(not(unix))]
+async fn write_state_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    tokio::fs::write(path, contents).await
+}
+
 /// State file written to disk so the native host can connect.
 #[derive(Serialize, Deserialize)]
 struct BrowserIpcState {
@@ -469,4 +490,28 @@ pub enum BrowserIpcError {
     Serialize(String),
     #[error("browser IPC message exceeds maximum size ({0} bytes)")]
     OversizedMessage(u32),
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::write_state_file;
+
+    #[tokio::test]
+    async fn state_file_is_written_with_private_permissions() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("browser-ipc.json");
+
+        write_state_file(&path, br#"{"port":1234}"#).await.unwrap();
+
+        let permissions = std::fs::metadata(&path).unwrap().permissions();
+        assert_eq!(permissions.mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), br#"{"port":1234}"#);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_state_file(&path, br#"{"port":5678}"#).await.unwrap();
+        let permissions = std::fs::metadata(&path).unwrap().permissions();
+        assert_eq!(permissions.mode() & 0o777, 0o600);
+    }
 }

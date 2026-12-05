@@ -40,6 +40,9 @@ pub enum StateFileError {
     Io(#[source] std::io::Error),
     #[error("state file contents are invalid")]
     Invalid,
+    #[cfg(unix)]
+    #[error("state file permissions are not private")]
+    InsecurePermissions,
 }
 
 /// Returns the expected path of the desktop browser-IPC state file.
@@ -114,8 +117,25 @@ pub fn read_desktop_state() -> Result<DesktopState, StateFileError> {
             StateFileError::Io(e)
         }
     })?;
+    validate_state_file_permissions(&file)?;
     let contents = read_bounded_state_file(file)?;
     parse_desktop_state(&contents)
+}
+
+fn validate_state_file_permissions(file: &File) -> Result<(), StateFileError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let permissions = file.metadata().map_err(StateFileError::Io)?.permissions();
+        if permissions.mode() & 0o077 != 0 {
+            return Err(StateFileError::InsecurePermissions);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+
+    Ok(())
 }
 
 fn read_bounded_state_file(reader: impl Read) -> Result<String, StateFileError> {
@@ -146,10 +166,16 @@ fn parse_desktop_state(contents: &str) -> Result<DesktopState, StateFileError> {
 mod tests {
     use std::{io::Cursor, path::PathBuf};
 
+    #[cfg(unix)]
+    use std::fs::OpenOptions;
+
     use super::{
         MAX_STATE_FILE_BYTES, StateFileError, linux_state_file_path, macos_state_file_path,
         parse_desktop_state, read_bounded_state_file,
     };
+
+    #[cfg(unix)]
+    use super::validate_state_file_permissions;
 
     #[test]
     fn linux_state_path_uses_app_local_data_directory() {
@@ -204,5 +230,35 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn state_file_rejects_group_or_world_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = std::env::temp_dir().join(format!(
+            "fetchx-native-host-state-permissions-{}",
+            std::process::id()
+        ));
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        assert!(matches!(
+            validate_state_file_permissions(&file),
+            Err(StateFileError::InsecurePermissions)
+        ));
+
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        assert!(validate_state_file_permissions(&file).is_ok());
+
+        drop(file);
+        std::fs::remove_file(path).unwrap();
     }
 }
