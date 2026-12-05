@@ -28,9 +28,9 @@
 
       <!-- ── Tab navigation ────────────────────────────────────── -->
       <nav class="tab-nav" role="tablist">
-        <button id="tab-add-button" class="tab-btn tab-active" data-tab="add" role="tab" aria-selected="true" aria-controls="tab-add">Add</button>
-        <button id="tab-tasks-button" class="tab-btn" data-tab="tasks" role="tab" aria-selected="false" aria-controls="tab-tasks">Tasks</button>
-        <button id="tab-resources-button" class="tab-btn" data-tab="resources" role="tab" aria-selected="false" aria-controls="tab-resources">Resources</button>
+        <button id="tab-add-button" class="tab-btn tab-active" data-tab="add" role="tab" aria-selected="true" aria-controls="tab-add" tabindex="0">Add</button>
+        <button id="tab-tasks-button" class="tab-btn" data-tab="tasks" role="tab" aria-selected="false" aria-controls="tab-tasks" tabindex="-1">Tasks</button>
+        <button id="tab-resources-button" class="tab-btn" data-tab="resources" role="tab" aria-selected="false" aria-controls="tab-resources" tabindex="-1">Resources</button>
       </nav>
 
       <!-- ── TAB: Add ──────────────────────────────────────────── -->
@@ -95,7 +95,7 @@
           </div>
           <button id="refresh-tasks-btn" class="btn-text">Refresh</button>
         </div>
-        <div id="task-list" class="task-list">
+        <div id="task-list" class="task-list" aria-live="polite">
           <div class="empty-state" role="status">
             <p class="empty-title">No recent downloads</p>
             <p class="empty-description">Add a link to see its progress here.</p>

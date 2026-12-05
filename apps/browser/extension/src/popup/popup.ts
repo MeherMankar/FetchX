@@ -69,19 +69,50 @@ function q<T extends Element>(sel: string): T {
 
 // ──Tabs ──────────────────────────────────────────────────────────────────
 
-document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".tab-btn").forEach((b) => {
-      b.classList.remove("tab-active");
-      b.setAttribute("aria-selected", "false");
-    });
-    document.querySelectorAll<HTMLElement>(".tab-panel").forEach((p) => p.classList.add("hidden"));
-    btn.classList.add("tab-active");
-    btn.setAttribute("aria-selected", "true");
-    const panel = document.getElementById(`tab-${btn.dataset.tab}`);
-    panel?.classList.remove("hidden");
-    if (btn.dataset.tab === "tasks") void loadTasks();
+const tabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>(".tab-btn"));
+
+function activateTab(btn: HTMLButtonElement, moveFocus = false) {
+  for (const tab of tabButtons) {
+    const active = tab === btn;
+    tab.classList.toggle("tab-active", active);
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+  }
+  document.querySelectorAll<HTMLElement>(".tab-panel").forEach((panel) => {
+    panel.classList.toggle("hidden", panel.id !== `tab-${btn.dataset.tab}`);
   });
+  if (moveFocus) btn.focus();
+  if (btn.dataset.tab === "tasks") void loadTasks();
+}
+
+for (const btn of tabButtons) {
+  btn.addEventListener("click", () => activateTab(btn));
+}
+
+document.querySelector<HTMLElement>('[role="tablist"]')?.addEventListener("keydown", (event) => {
+  const index = tabButtons.findIndex((tab) => tab === document.activeElement);
+  if (index < 0) return;
+
+  let nextIndex: number | undefined;
+  switch (event.key) {
+    case "ArrowRight":
+      nextIndex = (index + 1) % tabButtons.length;
+      break;
+    case "ArrowLeft":
+      nextIndex = (index - 1 + tabButtons.length) % tabButtons.length;
+      break;
+    case "Home":
+      nextIndex = 0;
+      break;
+    case "End":
+      nextIndex = tabButtons.length - 1;
+      break;
+    default:
+      return;
+  }
+
+  event.preventDefault();
+  activateTab(tabButtons[nextIndex], true);
 });
 
 // ──Status ────────────────────────────────────────────────────────────────
@@ -480,6 +511,7 @@ function renderTasks(downloads: DL[]) {
 }
 
 async function loadTasks() {
+  taskList.setAttribute("aria-busy", "true");
   taskList.replaceChildren(makeEmptyState("Loading recent downloads…"));
   try {
     const tasks = await sendRuntimeMessage<DL[]>({ type: "get_tasks" });
@@ -489,12 +521,32 @@ async function loadTasks() {
       "Couldn’t load recent downloads",
       "Check the FetchX connection and try again.",
     ));
+  } finally {
+    taskList.removeAttribute("aria-busy");
   }
 }
 
-refreshBtn.addEventListener("click", () => {
-  void sendRuntimeMessage<unknown>({ type: "refresh_tasks" }).then(() => loadTasks());
-});
+refreshBtn.addEventListener("click", () => void refreshTasks());
+
+async function refreshTasks() {
+  refreshBtn.disabled = true;
+  refreshBtn.textContent = "Refreshing…";
+  taskList.setAttribute("aria-busy", "true");
+  taskList.replaceChildren(makeEmptyState("Refreshing recent downloads…"));
+  try {
+    await sendRuntimeMessage<unknown>({ type: "refresh_tasks" });
+    await loadTasks();
+  } catch {
+    taskList.replaceChildren(makeEmptyState(
+      "Couldn't refresh recent downloads",
+      "Check the FetchX connection and try again.",
+    ));
+  } finally {
+    refreshBtn.disabled = false;
+    refreshBtn.textContent = "Refresh";
+    taskList.removeAttribute("aria-busy");
+  }
+}
 
 // ──Resources tab ─────────────────────────────────────────────────────────
 

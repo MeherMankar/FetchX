@@ -197,6 +197,7 @@ body {
   transition: background var(--t);
 }
 .btn-text:hover { background: var(--accent-dim); }
+.btn-text:disabled { opacity: 0.65; cursor: wait; }
 
 /* Banner */
 .banner {
