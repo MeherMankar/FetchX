@@ -112,6 +112,10 @@ can find its loopback port and session token:
 | Linux    | `${XDG_DATA_HOME:-$HOME/.local/share}/com.fetchx.desktop/browser-ipc.json` |
 | macOS    | `~/Library/Application Support/com.fetchx.desktop/browser-ipc.json` |
 
+On Windows, if no state file is found in LocalAppData or Roaming AppData, the
+host also checks the desktop's `%USERPROFILE%\.fetchx`, `%HOME%\.fetchx`, and
+temporary-directory fallbacks.
+
 The state file is removed when FetchX shuts down.
 
 ## Extension ID

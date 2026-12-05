@@ -52,23 +52,13 @@ pub enum StateFileError {
 pub fn state_file_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        let local = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .map(app_state_file);
-        if let Some(ref path) = local
-            && path.exists()
-        {
-            return local;
-        }
-        let roaming = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .map(app_state_file);
-        if let Some(ref path) = roaming
-            && path.exists()
-        {
-            return roaming;
-        }
-        local.or(roaming)
+        windows_state_file_path(
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+            std::env::var_os("APPDATA").map(PathBuf::from),
+            std::env::var_os("USERPROFILE").map(PathBuf::from),
+            std::env::var_os("HOME").map(PathBuf::from),
+            std::env::temp_dir(),
+        )
     }
     #[cfg(target_os = "linux")]
     {
@@ -89,6 +79,35 @@ pub fn state_file_path() -> Option<PathBuf> {
 
 fn app_state_file(base_dir: PathBuf) -> PathBuf {
     base_dir.join(APP_DATA_DIR).join(STATE_FILE_NAME)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_state_file_path(
+    local_app_data: Option<PathBuf>,
+    roaming_app_data: Option<PathBuf>,
+    user_profile: Option<PathBuf>,
+    home: Option<PathBuf>,
+    temp_dir: PathBuf,
+) -> Option<PathBuf> {
+    let candidates = [
+        local_app_data.map(app_state_file),
+        roaming_app_data.map(app_state_file),
+        user_profile.map(|path| path.join(".fetchx").join(STATE_FILE_NAME)),
+        home.map(|path| path.join(".fetchx").join(STATE_FILE_NAME)),
+        Some(app_state_file(temp_dir)),
+    ];
+    let mut first_candidate = None;
+
+    for candidate in candidates.into_iter().flatten() {
+        if first_candidate.is_none() {
+            first_candidate = Some(candidate.clone());
+        }
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+
+    first_candidate
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -171,7 +190,7 @@ mod tests {
 
     use super::{
         MAX_STATE_FILE_BYTES, StateFileError, linux_state_file_path, macos_state_file_path,
-        parse_desktop_state, read_bounded_state_file,
+        parse_desktop_state, read_bounded_state_file, windows_state_file_path,
     };
 
     #[cfg(unix)]
@@ -204,6 +223,29 @@ mod tests {
             ))
         );
         assert_eq!(macos_state_file_path(None), None);
+    }
+
+    #[test]
+    fn windows_state_path_matches_desktop_fallback_locations() {
+        let root = std::env::temp_dir().join(format!(
+            "fetchx-native-host-state-paths-{}",
+            std::process::id()
+        ));
+        let user_profile = root.join("profile");
+        let expected = user_profile.join(".fetchx").join("browser-ipc.json");
+
+        assert_eq!(
+            windows_state_file_path(None, None, Some(user_profile), None, root.join("temp"),),
+            Some(expected)
+        );
+        assert_eq!(
+            windows_state_file_path(None, None, None, None, root.join("temp")),
+            Some(
+                root.join("temp")
+                    .join("com.fetchx.desktop")
+                    .join("browser-ipc.json")
+            )
+        );
     }
 
     #[test]
