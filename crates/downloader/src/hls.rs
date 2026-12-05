@@ -40,7 +40,7 @@ use tracing::{info, warn};
 
 use crate::{
     BandwidthControl, DownloadEngine, DownloadEngineError, ManagedDownloadControl,
-    ManagedDownloadEngine,
+    ManagedDownloadEngine, load_context_headers,
     origin_cooldown::HttpOriginCooldowns,
     retry::{RetryPolicy, retry_after_delay},
 };
@@ -145,6 +145,8 @@ struct HlsSegmentRuntime {
     downloaded_bytes: Arc<AtomicU64>,
     bandwidth: BandwidthControl,
     origin_cooldowns: Arc<HttpOriginCooldowns>,
+    extra_headers: Vec<(String, String)>,
+    primary_url: Url,
 }
 
 /// Outcome of parsing an `.m3u8` file.
@@ -377,7 +379,12 @@ where
             Err(error) => return Err(DownloadEngineError::Io(error)),
         }
 
-        let playlist_info = self.resolve_segments(url, control).await?;
+        let mut extra_headers = self.config.extra_headers.clone();
+        if let Ok(stored_headers) = load_context_headers(item.destination()).await {
+            merge_hls_headers(&mut extra_headers, stored_headers);
+        }
+
+        let playlist_info = self.resolve_segments(url, control, &extra_headers).await?;
         let segments = playlist_info.segments;
 
         if segments.is_empty() {
@@ -405,6 +412,8 @@ where
             Arc::clone(&downloaded_bytes_counter),
             total_bytes_estimate,
             total_segments,
+            extra_headers,
+            url.clone(),
         )
         .await?;
 
@@ -461,6 +470,7 @@ where
         &self,
         url: &Url,
         control: &mut ManagedDownloadControl,
+        extra_headers: &[(String, String)],
     ) -> Result<MediaPlaylistInfo, DownloadEngineError> {
         let mut current_url = url.clone();
         for _ in 0..5 {
@@ -468,7 +478,9 @@ where
             if *control.cancellation.borrow_and_update() {
                 return Err(DownloadEngineError::Cancelled);
             }
-            let body = self.fetch_manifest(&current_url, control).await?;
+            let body = self
+                .fetch_manifest(&current_url, control, extra_headers, url)
+                .await?;
             let text = String::from_utf8(body).map_err(|_| DownloadEngineError::InvalidUrl)?;
             match parse_playlist(&text, &current_url)? {
                 PlaylistKind::Media(info) => return Ok(info),
@@ -489,14 +501,15 @@ where
         &self,
         url: &Url,
         control: &mut ManagedDownloadControl,
+        extra_headers: &[(String, String)],
+        primary_url: &Url,
     ) -> Result<Vec<u8>, DownloadEngineError> {
         self.wait_for_origin_cooldown(url, control).await?;
-        let response = self
-            .client
-            .get(url.clone())
-            .send()
-            .await
-            .map_err(DownloadEngineError::Request)?;
+        let mut request = self.client.get(url.clone());
+        for (name, value) in hls_headers_for_url(extra_headers, url, primary_url) {
+            request = request.header(name, value);
+        }
+        let response = request.send().await.map_err(DownloadEngineError::Request)?;
         self.origin_cooldowns.record_response(url, &response);
         if !response.status().is_success() {
             return Err(DownloadEngineError::HttpStatus(response.status().as_u16()));
@@ -557,6 +570,8 @@ where
         downloaded_bytes: Arc<AtomicU64>,
         total_bytes_estimate: Option<u64>,
         _total_segments: usize,
+        extra_headers: Vec<(String, String)>,
+        primary_url: Url,
     ) -> Result<(), DownloadEngineError> {
         let concurrency = self
             .config
@@ -613,6 +628,8 @@ where
                     downloaded_bytes: Arc::clone(&downloaded_bytes),
                     bandwidth: control.bandwidth.clone(),
                     origin_cooldowns: Arc::clone(&self.origin_cooldowns),
+                    extra_headers: extra_headers.clone(),
+                    primary_url: primary_url.clone(),
                 };
                 join_set.spawn(async move {
                     let size =
@@ -881,6 +898,9 @@ async fn download_init(
     let url = Url::parse(&init.uri).map_err(|_| DownloadEngineError::InvalidUrl)?;
     wait_for_origin_cooldown(&runtime.origin_cooldowns, &url, cancel).await?;
     let mut request = client.get(url.clone());
+    for (name, value) in hls_headers_for_url(&runtime.extra_headers, &url, &runtime.primary_url) {
+        request = request.header(name, value);
+    }
     if let Some(range) = init.byte_range.as_ref() {
         request = request.header(
             reqwest::header::RANGE,
@@ -961,10 +981,10 @@ async fn download_one_segment(
                     Some(HlsKey::Aes128 { .. }) => {
                         decrypt_segment_aes128(
                             client,
-                            &runtime.origin_cooldowns,
                             seg.key.as_ref().unwrap(),
                             path,
                             seg.sequence,
+                            &runtime,
                             &mut cancel,
                         )
                         .await?;
@@ -1064,6 +1084,10 @@ async fn try_download_segment(
 
     let response = {
         let mut request = client.get(url.clone());
+        for (name, value) in hls_headers_for_url(&runtime.extra_headers, url, &runtime.primary_url)
+        {
+            request = request.header(name, value);
+        }
         if let Some(range) = byte_range {
             request = request.header(
                 reqwest::header::RANGE,
@@ -1223,10 +1247,10 @@ async fn try_download_segment(
 /// called for plain `AES-128`.
 async fn decrypt_segment_aes128(
     client: &Client,
-    origin_cooldowns: &HttpOriginCooldowns,
     key_info: &HlsKey,
     path: &Path,
     segment_sequence: u64,
+    runtime: &HlsSegmentRuntime,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<(), DownloadEngineError> {
     let (aes_uri, aes_iv) = match key_info {
@@ -1234,13 +1258,17 @@ async fn decrypt_segment_aes128(
     };
     // Fetch the AES key.
     let key_url = Url::parse(aes_uri).map_err(|_| DownloadEngineError::InvalidUrl)?;
-    wait_for_origin_cooldown(origin_cooldowns, &key_url, cancel).await?;
-    let mut key_response = client
-        .get(key_url)
+    wait_for_origin_cooldown(&runtime.origin_cooldowns, &key_url, cancel).await?;
+    let mut key_request = client.get(key_url.clone());
+    for (name, value) in hls_headers_for_url(&runtime.extra_headers, &key_url, &runtime.primary_url)
+    {
+        key_request = key_request.header(name, value);
+    }
+    let mut key_response = key_request
         .send()
         .await
         .map_err(DownloadEngineError::Request)?;
-    origin_cooldowns.record_response(
+    runtime.origin_cooldowns.record_response(
         &Url::parse(aes_uri).map_err(|_| DownloadEngineError::InvalidUrl)?,
         &key_response,
     );
@@ -1808,6 +1836,34 @@ fn parse_hls_byte_range_with_offset(value: &str) -> Option<HlsByteRange> {
 
 fn parse_hls_byte_range_length(value: &str) -> Option<u64> {
     value.trim().split('@').next()?.trim().parse::<u64>().ok()
+}
+
+fn merge_hls_headers(configured: &mut Vec<(String, String)>, stored: Vec<(String, String)>) {
+    for (name, value) in stored {
+        if let Some(existing) = configured
+            .iter_mut()
+            .find(|(configured_name, _)| configured_name.eq_ignore_ascii_case(&name))
+        {
+            existing.1 = value;
+        } else {
+            configured.push((name, value));
+        }
+    }
+}
+
+fn hls_headers_for_url(
+    headers: &[(String, String)],
+    source: &Url,
+    primary: &Url,
+) -> Vec<(String, String)> {
+    if source.origin() == primary.origin() {
+        return headers.to_vec();
+    }
+    headers
+        .iter()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("cookie"))
+        .cloned()
+        .collect()
 }
 
 fn extract_attribute<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -2414,6 +2470,35 @@ mid.m3u8
         let best = variants.into_iter().max_by_key(|v| v.bandwidth).unwrap();
         assert_eq!(best.bandwidth, 3_000_000);
         assert!(best.uri.contains("high.m3u8"));
+    }
+
+    #[test]
+    fn hls_context_headers_do_not_cross_origins_with_cookies() {
+        let headers = vec![
+            ("Referer".to_owned(), "https://example.test/page".to_owned()),
+            ("Cookie".to_owned(), "session=secret".to_owned()),
+            ("User-Agent".to_owned(), "FetchX Browser".to_owned()),
+        ];
+        let primary = Url::parse("https://example.test/master.m3u8").unwrap();
+
+        let same_origin = hls_headers_for_url(
+            &headers,
+            &Url::parse("https://example.test/media.m3u8").unwrap(),
+            &primary,
+        );
+        assert_eq!(same_origin.len(), 3);
+
+        let cross_origin = hls_headers_for_url(
+            &headers,
+            &Url::parse("https://cdn.example.test/segment.m4s").unwrap(),
+            &primary,
+        );
+        assert_eq!(cross_origin.len(), 2);
+        assert!(
+            cross_origin
+                .iter()
+                .all(|(name, _)| !name.eq_ignore_ascii_case("cookie"))
+        );
     }
 
     #[test]

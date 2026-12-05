@@ -3442,6 +3442,17 @@ pub async fn save_initial_context_headers(
     save_resource_identity(&temp, &identity).await
 }
 
+/// Loads browser context headers previously persisted for a destination.
+pub async fn load_context_headers(
+    destination: &Path,
+) -> Result<Vec<(String, String)>, DownloadEngineError> {
+    let temp = temporary_path(destination);
+    Ok(load_resource_identity(&temp)
+        .await?
+        .map(|identity| identity.extra_headers)
+        .unwrap_or_default())
+}
+
 async fn mark_resource_finalizing(
     temporary: &Path,
     total_size: u64,
