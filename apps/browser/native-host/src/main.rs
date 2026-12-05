@@ -155,10 +155,7 @@ fn credential_error(code: BrowserErrorCode) -> BrowserResponse {
 }
 
 fn forward_to_desktop(request: BrowserRequest) -> Result<BrowserResponse, HostError> {
-    let may_have_created_download = matches!(
-        &request.body,
-        BrowserRequestBody::Rpc(rpc) if rpc.request.method == DOWNLOAD_CREATE
-    );
+    let may_have_created_download = request_may_have_created_download(&request);
     let may_launch_desktop = can_launch_desktop_for(&request);
 
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -326,6 +323,16 @@ fn can_launch_desktop_for(request: &BrowserRequest) -> bool {
     }
 }
 
+fn request_may_have_created_download(request: &BrowserRequest) -> bool {
+    match &request.body {
+        BrowserRequestBody::AddDownload(_) => true,
+        BrowserRequestBody::Rpc(rpc) => rpc.request.method == DOWNLOAD_CREATE,
+        BrowserRequestBody::Ping
+        | BrowserRequestBody::StoreCredential(_)
+        | BrowserRequestBody::DeleteCredential(_) => false,
+    }
+}
+
 fn desktop_executable_candidates(host_executable: &Path) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     let executable_names = if cfg!(windows) {
@@ -406,7 +413,8 @@ mod tests {
     use std::path::PathBuf;
 
     use fetchx_browser_protocol::{
-        BrowserResponse, BrowserRpcRequest, PROTOCOL_VERSION, read_frame,
+        BrowserErrorCode, BrowserResponse, BrowserResponseBody, BrowserRpcRequest,
+        PROTOCOL_VERSION, read_frame,
     };
     use fetchx_remote_protocol::{RpcId, RpcRequest};
     use tokio::io::AsyncWriteExt;
@@ -414,7 +422,7 @@ mod tests {
     use super::{
         DESKTOP_RESPONSE_TIMEOUT, DESKTOP_START_TIMEOUT, DesktopResponseReadError,
         can_launch_desktop_for, desktop_executable_candidates, process_frames,
-        read_desktop_response,
+        read_desktop_response, request_may_have_created_download, response_error,
     };
 
     #[test]
@@ -560,7 +568,42 @@ mod tests {
             version: PROTOCOL_VERSION,
             body: super::BrowserRequestBody::Ping,
         };
-        let add_download = super::BrowserRequest {
+        let add_download = legacy_add_download();
+        assert!(can_launch_desktop_for(&ping));
+        assert!(can_launch_desktop_for(&add_download));
+    }
+
+    #[test]
+    fn ambiguous_legacy_download_response_is_marked_unknown() {
+        assert!(request_may_have_created_download(&local_rpc(
+            "download.create"
+        )));
+
+        let legacy_request = legacy_add_download();
+        let response = response_error(
+            request_may_have_created_download(&legacy_request),
+            BrowserErrorCode::DesktopUnavailable,
+            "FetchX did not return a response.",
+        );
+        let BrowserResponseBody::Err(error) = response.body else {
+            panic!("expected an error response");
+        };
+        assert_eq!(error.error.code, BrowserErrorCode::RequestOutcomeUnknown);
+
+        let list_request = local_rpc("download.list");
+        let response = response_error(
+            request_may_have_created_download(&list_request),
+            BrowserErrorCode::DesktopUnavailable,
+            "FetchX did not return a response.",
+        );
+        let BrowserResponseBody::Err(error) = response.body else {
+            panic!("expected an error response");
+        };
+        assert_eq!(error.error.code, BrowserErrorCode::DesktopUnavailable);
+    }
+
+    fn legacy_add_download() -> super::BrowserRequest {
+        super::BrowserRequest {
             version: PROTOCOL_VERSION,
             body: super::BrowserRequestBody::AddDownload(
                 fetchx_browser_protocol::AddDownloadRequest {
@@ -571,9 +614,7 @@ mod tests {
                     cookies: None,
                 },
             ),
-        };
-        assert!(can_launch_desktop_for(&ping));
-        assert!(can_launch_desktop_for(&add_download));
+        }
     }
 
     #[test]
