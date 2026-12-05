@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.Button
@@ -317,18 +318,11 @@ fun DownloadsScreen(
                         }
                     }
                 } else {
-                    // Other tabs: simple empty message.
-                    Box(
+                    FilteredDownloadsEmptyState(
+                        tab = TABS[selectedTab],
+                        onAddDownload = { showAddDialog = true },
                         modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "No ${TABS[selectedTab].lowercase()} downloads",
-                            style = MaterialTheme.typography.bodyMedium,
-                            textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    )
                 }
             } else {
                 LazyColumn(
@@ -463,46 +457,183 @@ private fun DownloadOverviewCard(
     val colorScheme = MaterialTheme.colorScheme
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = colorScheme.primaryContainer),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 18.dp, top = 16.dp, end = 12.dp, bottom = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Current activity",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    modifier = Modifier.size(48.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = colorScheme.primary.copy(alpha = 0.12f),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = null,
+                            tint = colorScheme.primary,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "Transfer activity",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                    )
+                    Text(
+                        text = when {
+                            activeCount > 0 && activeSpeed > 0L -> formatSpeed(activeSpeed)
+                            activeCount > 0 -> "In progress"
+                            queuedCount > 0 -> "Waiting in queue"
+                            else -> "Ready when you are"
+                        },
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                    )
+                    if (activeSpeed > 0L) {
+                        Text(
+                            text = "Current download speed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                        )
+                    } else if (activeCount == 0 && queuedCount == 0) {
+                        Text(
+                            text = "Your next file will appear here",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                        )
+                    }
+                }
+                if (activeCount > 0 || queuedCount > 0) {
+                    IconButton(
+                        onClick = onOpenActive,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = if (activeCount > 0) {
+                                "View active downloads"
+                            } else {
+                                "View queued downloads"
+                            },
+                            tint = colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverviewMetric(
+                    label = "Active",
+                    value = activeCount,
+                    modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = when {
-                        activeCount > 0 && activeSpeed > 0L -> formatSpeed(activeSpeed)
-                        activeCount > 0 -> "In progress"
-                        else -> "No active transfers"
-                    },
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = colorScheme.onPrimaryContainer,
-                )
-                Text(
-                    text = if (activeCount > 0) {
-                        "$activeCount active · $queuedCount queued"
-                    } else if (queuedCount > 0) {
-                        "$queuedCount waiting in queue"
-                    } else {
-                        "Your next file will appear here"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                OverviewMetric(
+                    label = "Queued",
+                    value = queuedCount,
+                    modifier = Modifier.weight(1f),
                 )
             }
-            if (activeCount > 0 || queuedCount > 0) {
-                TextButton(onClick = onOpenActive) {
-                    Text(if (activeCount > 0) "Activity" else "Queue")
+        }
+    }
+}
+
+@Composable
+private fun OverviewMetric(
+    label: String,
+    value: Int,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = colorScheme.surface.copy(alpha = 0.48f),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = value.toString(),
+                style = MaterialTheme.typography.titleMedium,
+                color = colorScheme.onPrimaryContainer,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilteredDownloadsEmptyState(
+    tab: String,
+    onAddDownload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val (title, description) = when (tab) {
+        "Active" -> "Nothing downloading" to "Active transfers will show up here."
+        "Queued" -> "The queue is clear" to "Add a link whenever you are ready."
+        "Completed" -> "No completed downloads" to "Finished files will be kept here."
+        "Failed" -> "No failed downloads" to "If a transfer needs attention, it will appear here."
+        "Cancelled" -> "No cancelled downloads" to "Cancelled transfers will be listed here."
+        else -> "Nothing here yet" to "Add a link to start a download."
+    }
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 360.dp)
+                .fillMaxWidth()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.size(56.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            if (tab == "Queued") {
+                Button(onClick = onAddDownload) {
+                    Text("Add a download")
                 }
             }
         }

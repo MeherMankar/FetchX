@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,8 +31,17 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Publish
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +63,7 @@ import dev.fetchx.core.download.TorrentTelemetry
  * A single row in the downloads list.
  * Displays filename, progress, speed, ETA, engine, priority, and contextual action buttons.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DownloadItemRow(
     item: DownloadItem,
@@ -145,7 +157,7 @@ fun DownloadItemRow(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Download,
+                            imageVector = downloadStateIcon(item.state),
                             contentDescription = null,
                             tint = stateColor,
                         )
@@ -278,9 +290,10 @@ fun DownloadItemRow(
                             }
                         }
 
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             if (!item.engine.equals("yt_dlp", ignoreCase = true)) {
                                 TextButton(onClick = onPause, enabled = !legacyAria2Unavailable) { Text("Pause") }
@@ -291,9 +304,10 @@ fun DownloadItemRow(
 
                     is DownloadState.Queued -> {
                         Spacer(modifier = Modifier.height(8.dp))
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             if (onUpdateUrl != null && !item.engine.equals("aria2", ignoreCase = true)) {
                                 TextButton(onClick = {
@@ -338,9 +352,10 @@ fun DownloadItemRow(
                         torrentTelemetry?.let { telemetry ->
                             TorrentTelemetryDetails(telemetry)
                         }
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             if (!item.engine.equals("native_torrent", ignoreCase = true)) {
                                 TextButton(onClick = onPause, enabled = !legacyAria2Unavailable) { Text("Pause") }
@@ -377,9 +392,10 @@ fun DownloadItemRow(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             if (onUpdateUrl != null && !item.engine.equals("aria2", ignoreCase = true)) {
                                 TextButton(onClick = {
@@ -406,9 +422,10 @@ fun DownloadItemRow(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             TextButton(onClick = onRetry, enabled = !legacyAria2Unavailable) { Text("Retry") }
                             TextButton(onClick = onRemove) { Text("Remove") }
@@ -438,10 +455,10 @@ fun DownloadItemRow(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             onPlayFile?.let { playAction ->
                                 IconButton(onClick = playAction) {
@@ -465,9 +482,10 @@ fun DownloadItemRow(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             if (state.retryable) {
                                 TextButton(onClick = onRetry, enabled = !legacyAria2Unavailable) { Text("Retry") }
@@ -484,9 +502,10 @@ fun DownloadItemRow(
 
                     is DownloadState.Cancelled -> {
                         Spacer(modifier = Modifier.height(8.dp))
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             if (onUpdateUrl != null && !item.engine.equals("aria2", ignoreCase = true)) {
                                 TextButton(onClick = {
@@ -895,6 +914,20 @@ private fun DownloadStateBadge(state: DownloadState) {
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         )
     }
+}
+
+private fun downloadStateIcon(state: DownloadState) = when (state) {
+    is DownloadState.Active -> Icons.Default.Download
+    is DownloadState.Queued -> Icons.Default.Schedule
+    is DownloadState.MetadataAcquiring,
+    is DownloadState.Recovering -> Icons.Default.Sync
+    is DownloadState.Seeding -> Icons.Default.CloudUpload
+    is DownloadState.Paused -> Icons.Default.PauseCircle
+    is DownloadState.PublicationPending -> Icons.Default.Publish
+    is DownloadState.Completed -> Icons.Default.CheckCircle
+    is DownloadState.Failed -> Icons.Default.Error
+    is DownloadState.Cancelled -> Icons.Default.Cancel
+    is DownloadState.Stopped -> Icons.Default.Stop
 }
 
 @Composable
