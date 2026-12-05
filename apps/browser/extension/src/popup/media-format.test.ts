@@ -1,6 +1,40 @@
 import { describe, expect, it } from "vitest";
 
-import { formatIdForDownload, isVideoOnlyFormat } from "./media-format";
+import {
+  formatIdForDownload,
+  isVideoOnlyFormat,
+  qualityLabelForFormat,
+} from "./media-format";
+
+describe("media format quality labels", () => {
+  it("turns source resolutions into familiar quality names", () => {
+    const format = (label: string) => ({
+      format_id: "format",
+      label,
+      ext: "mp4",
+    });
+
+    expect(qualityLabelForFormat(format("1920x1080"))).toBe("1080p HD");
+    expect(qualityLabelForFormat(format("1280x720"))).toBe("720p HD");
+    expect(qualityLabelForFormat(format("2560×1440"))).toBe("1440p 2K");
+    expect(qualityLabelForFormat(format("3840x2160"))).toBe("2160p 4K");
+    expect(qualityLabelForFormat(format("4320p"))).toBe("4320p 8K");
+    expect(qualityLabelForFormat(format("4k"))).toBe("4K");
+  });
+
+  it("keeps audio-only and unrecognized format labels understandable", () => {
+    expect(qualityLabelForFormat({
+      format_id: "audio",
+      label: "Audio only · 128 kbps",
+      ext: "m4a",
+    })).toBe("Audio only");
+    expect(qualityLabelForFormat({
+      format_id: "unknown",
+      label: "Source preferred",
+      ext: "mkv",
+    })).toBe("Source preferred");
+  });
+});
 
 describe("media format download selector", () => {
   it("adds best audio to video-only formats with a fallback to video", () => {

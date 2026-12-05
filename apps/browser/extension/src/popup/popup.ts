@@ -17,7 +17,11 @@ import {
   downloadContextForStream,
   type MediaRequestContext,
 } from "../background/media-interception";
-import { formatIdForDownload, isVideoOnlyFormat } from "./media-format";
+import {
+  formatIdForDownload,
+  isVideoOnlyFormat,
+  qualityLabelForFormat,
+} from "./media-format";
 import type { MediaFormat } from "./media-format";
 import { parseBatchResult } from "./batch-result";
 import type { InterceptRule } from "../types/rules";
@@ -282,6 +286,8 @@ async function fetchVideoFormats() {
     qualityPanel.classList.remove("hidden");
     if (availableFormats.length === 0) {
       showResult("error", "No downloadable video qualities were found.");
+    } else {
+      qualityPanel.scrollIntoView({ block: "nearest" });
     }
   } catch (error) {
     showResult("error", error instanceof Error ? error.message : "Could not fetch video qualities.");
@@ -293,18 +299,32 @@ async function fetchVideoFormats() {
 
 function renderVideoFormats() {
   qualityList.replaceChildren();
-  availableFormats.forEach((format, index) => {
+  availableFormats.forEach((format) => {
     const row = document.createElement("div");
     row.className = "quality-item";
+
+    const copy = document.createElement("div");
+    copy.className = "quality-copy";
+
     const label = document.createElement("span");
     label.className = "quality-label";
-    label.textContent = `${index + 1}. ${format.label || format.ext}${isVideoOnlyFormat(format) ? " + audio" : ""}`;
+    label.textContent = qualityLabelForFormat(format);
+
+    const extension = format.ext.trim().toUpperCase() || "File";
+    const details = document.createElement("span");
+    details.className = "quality-detail";
+    details.textContent = isVideoOnlyFormat(format)
+      ? `${extension} · best available audio`
+      : extension;
+
     const download = document.createElement("button");
     download.type = "button";
     download.className = "btn-text";
     download.textContent = "Download";
+    download.setAttribute("aria-label", `Download ${label.textContent} ${extension} format`);
     download.addEventListener("click", () => void downloadFormats([format]));
-    row.append(label, download);
+    copy.append(label, details);
+    row.append(copy, download);
     qualityList.append(row);
   });
   downloadAllFormatsBtn.disabled = availableFormats.length === 0;
