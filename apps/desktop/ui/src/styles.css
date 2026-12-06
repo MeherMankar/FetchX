@@ -173,8 +173,8 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  min-height: 34px;
-  padding: 0 10px;
+  min-height: 36px;
+  padding: 0 12px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -615,8 +615,8 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 14px;
+  gap: 8px;
+  padding: 12px 16px;
   border: 1px solid var(--border-light);
   border-radius: var(--radius);
   background: var(--surface);
@@ -776,8 +776,8 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
   .download-list { gap: 0; }
 
   .download-card {
-    min-height: 54px;
-    padding: 7px 12px;
+    min-height: 56px;
+    padding: 8px 12px;
     border: 0;
     border-bottom: 1px solid var(--border-light);
     border-radius: 0;
@@ -814,7 +814,7 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
   .download-cell-size {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 4px;
   }
 
   .download-cell-size > span { color: var(--text); font-weight: 500; }
@@ -847,12 +847,12 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
   .download-actions .button { height: 28px; padding: 0 7px; }
 
   .content-area--split .download-column-header { display: none; }
-  .content-area--split .download-list { gap: 6px; }
+  .content-area--split .download-list { gap: 8px; }
   .content-area--split .download-card {
     display: flex;
     flex-direction: row;
     align-items: flex-start;
-    padding: 10px 14px;
+    padding: 12px 16px;
     border: 1px solid var(--border-light);
     border-radius: var(--radius);
   }
@@ -1534,7 +1534,7 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
 
 @media (max-width: 900px) {
   :root { --detail-width: 280px; }
-  .nav-item { padding: 0 10px; }
+  .nav-item { padding: 0 12px; }
   .search-input { width: 140px; }
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .settings-nav {
@@ -1631,7 +1631,7 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
   .toast-stack { bottom: 64px; right: 12px; left: 12px; max-width: none; }
   .toast { min-width: 0; max-width: none; }
   .content-area--split .detail-panel { display: none; }
-  .download-card { min-height: 56px; padding: 8px 10px; flex-direction: column; }
+  .download-card { min-height: 56px; padding: 8px 12px; flex-direction: column; }
   .download-main { width: 100%; }
   .download-actions { justify-content: flex-start; width: 100%; }
 }
