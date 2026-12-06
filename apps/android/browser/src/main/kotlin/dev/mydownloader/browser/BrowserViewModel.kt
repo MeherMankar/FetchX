@@ -1707,30 +1707,20 @@ class BrowserViewModel internal constructor(
             Context.MODE_PRIVATE,
         )?.also { browserDataPreferences = it } ?: return
 
-        if (!prefs.contains(PRIVACY_AD_BLOCKING_KEY) &&
-            !prefs.contains(PRIVACY_GECKO_TRACKING_KEY) &&
-            !prefs.contains(PRIVACY_UBLOCK_ORIGIN_KEY)
-        ) return
-
-        val legacyAdBlockingEnabled = when {
-            prefs.contains(PRIVACY_AD_BLOCKING_KEY) -> prefs.getBoolean(PRIVACY_AD_BLOCKING_KEY, true)
-            prefs.contains(PRIVACY_GECKO_TRACKING_KEY) -> prefs.getBoolean(PRIVACY_GECKO_TRACKING_KEY, true)
-            else -> true
+        fun storedBoolean(key: String): Boolean? {
+            return if (prefs.contains(key)) prefs.getBoolean(key, false) else null
         }
-        val settings = PrivacySettings(
-            geckoTrackingProtectionEnabled = prefs.getBoolean(
-                PRIVACY_GECKO_TRACKING_KEY,
-                prefs.getBoolean(PRIVACY_AD_BLOCKING_KEY, legacyAdBlockingEnabled),
+        val settings = restorePrivacySettings(
+            StoredPrivacySettings(
+                legacyAdBlockingEnabled = storedBoolean(PRIVACY_AD_BLOCKING_KEY),
+                geckoTrackingProtectionEnabled = storedBoolean(PRIVACY_GECKO_TRACKING_KEY),
+                uBlockOriginEnabled = storedBoolean(PRIVACY_UBLOCK_ORIGIN_KEY),
+                fingerprintingProtectionEnabled = storedBoolean(PRIVACY_FINGERPRINT_KEY),
+                cryptominingProtectionEnabled = storedBoolean(PRIVACY_CRYPTOMINING_KEY),
+                thirdPartyCookieIsolationEnabled = storedBoolean(PRIVACY_COOKIE_ISOLATION_KEY),
+                httpsOnlyEnabled = storedBoolean(PRIVACY_HTTPS_ONLY_KEY),
             ),
-            uBlockOriginEnabled = prefs.getBoolean(
-                PRIVACY_UBLOCK_ORIGIN_KEY,
-                prefs.getBoolean(PRIVACY_AD_BLOCKING_KEY, legacyAdBlockingEnabled),
-            ),
-            fingerprintingProtectionEnabled = prefs.getBoolean(PRIVACY_FINGERPRINT_KEY, true),
-            cryptominingProtectionEnabled = prefs.getBoolean(PRIVACY_CRYPTOMINING_KEY, true),
-            thirdPartyCookieIsolationEnabled = prefs.getBoolean(PRIVACY_COOKIE_ISOLATION_KEY, true),
-            httpsOnlyEnabled = prefs.getBoolean(PRIVACY_HTTPS_ONLY_KEY, false),
-        )
+        ) ?: return
         privacyController.setGeckoTrackingProtectionEnabled(settings.geckoTrackingProtectionEnabled)
         trackerBlockingController.setEnabled(settings.geckoTrackingProtectionEnabled)
         privacyController.setUBlockOriginEnabled(settings.uBlockOriginEnabled)

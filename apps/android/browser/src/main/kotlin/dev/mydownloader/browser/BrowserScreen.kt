@@ -198,6 +198,15 @@ fun BrowserScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val activeTab = uiState.activeTab
+    val downloadStatusItems = downloads.filter { item ->
+        item.state is DownloadState.Active ||
+            item.state is DownloadState.Queued ||
+            item.state is DownloadState.MetadataAcquiring ||
+            item.state is DownloadState.Recovering ||
+            item.state is DownloadState.Seeding
+    }
+    val downloadStatusIds = downloadStatusItems.map { it.id }.sorted()
+    var isDownloadStatusDismissed by rememberSaveable(downloadStatusIds) { mutableStateOf(false) }
     val extensionPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri -> uri?.let(viewModel::installExtension) }
@@ -1088,16 +1097,11 @@ fun BrowserScreen(
                 )
             }
 
-            downloads.firstOrNull { item ->
-                item.state is DownloadState.Active ||
-                    item.state is DownloadState.Queued ||
-                    item.state is DownloadState.MetadataAcquiring ||
-                    item.state is DownloadState.Recovering ||
-                    item.state is DownloadState.Seeding
-            }?.let { item ->
+            if (!isDownloadStatusDismissed) downloadStatusItems.firstOrNull()?.let { item ->
                 BrowserDownloadStatus(
                     item = item,
                     onClick = onNavigateToDownloads,
+                    onDismiss = { isDownloadStatusDismissed = true },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(
@@ -1175,18 +1179,21 @@ fun BrowserScreen(
                 // ── Video picker bottom sheet ──────────────────────────────────
                 if (showPicker) {
                     ModalBottomSheet(onDismissRequest = { showPicker = false }) {
-                        Column(
+                        LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 32.dp),
+                                .heightIn(max = 400.dp),
+                            contentPadding = PaddingValues(bottom = 32.dp),
                         ) {
-                            Text(
-                                "Choose video source",
-                                style = BrowserTheme.typography.titleMedium,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                            HorizontalDivider()
-                            uiState.detectedVideos.forEach { video ->
+                            item {
+                                Text(
+                                    "Choose video source",
+                                    style = BrowserTheme.typography.titleMedium,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                                HorizontalDivider()
+                            }
+                            items(uiState.detectedVideos) { video ->
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
@@ -1307,81 +1314,107 @@ fun BrowserScreen(
                             }
                         }
                     }
-                    else -> Column(
-                        modifier = Modifier
-                            .heightIn(max = 400.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        uiState.mediaQueueError?.let { error ->
-                            Text(error, color = BrowserTheme.colorScheme.error)
-                        }
-                        TextButton(
-                            onClick = { viewModel.downloadDetectedVideo(video) },
-                            enabled = !uiState.isQueueingMedia,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(if (uiState.isQueueingMedia) "Adding download…" else "Automatic best quality")
-                        }
-                        Text(
-                            "Extract audio",
-                            style = BrowserTheme.typography.labelMedium,
-                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
-                        )
-                        listOf("mp3" to "MP3 audio", "m4a" to "M4A audio").forEach { (format, label) ->
-                            TextButton(
-                                onClick = {
-                                    viewModel.downloadDetectedVideo(
-                                        video = video,
-                                        formatLabel = label,
-                                        audioFormat = format,
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = !uiState.isQueueingMedia,
-                            ) {
-                                Text(label)
-                            }
-                        }
-                        uiState.mediaFormats.forEach { format ->
-                            TextButton(
-                                onClick = {
-                                    viewModel.downloadDetectedVideo(
-                                        video,
-                                        format.formatId,
-                                        format.extension,
-                                        format.label,
-                                        format.title,
-                                        format.platform,
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = !uiState.isQueueingMedia,
-                            ) {
-                                Text(format.label)
-                            }
-                        }
+                    else -> {
                         val otherStreams = uiState.detectedVideos
                             .filter { it.suggestedFilename != video.suggestedFilename || it.url != video.url }
-                        if (otherStreams.isNotEmpty()) {
-                            Text(
-                                "Other detected streams:",
-                                style = BrowserTheme.typography.labelMedium,
-                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-                            )
-                            otherStreams.forEach { stream ->
+
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 400.dp),
+                            contentPadding = PaddingValues(bottom = 8.dp),
+                        ) {
+                            item {
+                                uiState.mediaQueueError?.let { error ->
+                                    Text(error, color = BrowserTheme.colorScheme.error)
+                                }
                                 TextButton(
-                                    onClick = { viewModel.downloadDetectedVideo(stream) },
+                                    onClick = { viewModel.downloadDetectedVideo(video) },
+                                    enabled = !uiState.isQueueingMedia,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text(stream.suggestedFilename)
+                                    Text(
+                                        if (uiState.isQueueingMedia) {
+                                            "Adding download…"
+                                        } else {
+                                            "Automatic best quality"
+                                        },
+                                    )
+                                }
+                                Text(
+                                    "Extract audio",
+                                    style = BrowserTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                                )
+                            }
+                            items(listOf("mp3" to "MP3 audio", "m4a" to "M4A audio")) { (format, label) ->
+                                TextButton(
+                                    onClick = {
+                                        viewModel.downloadDetectedVideo(
+                                            video = video,
+                                            formatLabel = label,
+                                            audioFormat = format,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = !uiState.isQueueingMedia,
+                                ) {
+                                    Text(label)
                                 }
                             }
-                        } else if (uiState.mediaFormats.isEmpty()) {
-                            Text(
-                                "No selectable formats were found. Automatic quality selection is still available.",
-                                style = BrowserTheme.typography.bodySmall,
-                                modifier = Modifier.padding(top = 8.dp),
-                            )
+
+                            items(uiState.mediaFormats) { format ->
+                                TextButton(
+                                    onClick = {
+                                        viewModel.downloadDetectedVideo(
+                                            video,
+                                            format.formatId,
+                                            format.extension,
+                                            format.label,
+                                            format.title,
+                                            format.platform,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = !uiState.isQueueingMedia,
+                                ) {
+                                    Text(
+                                        format.label,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            if (otherStreams.isNotEmpty()) {
+                                item {
+                                    Text(
+                                        "Other detected streams:",
+                                        style = BrowserTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                                    )
+                                }
+                                items(otherStreams) { stream ->
+                                    TextButton(
+                                        onClick = { viewModel.downloadDetectedVideo(stream) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            stream.suggestedFilename,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            } else if (uiState.mediaFormats.isEmpty()) {
+                                item {
+                                    Text(
+                                        "No selectable formats were found. Automatic quality selection is still available.",
+                                        style = BrowserTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(top = 8.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -2086,9 +2119,10 @@ private fun EssentialsLibraryAction(
 }
 
 @Composable
-private fun BrowserDownloadStatus(
+internal fun BrowserDownloadStatus(
     item: DownloadItem,
     onClick: () -> Unit,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state = item.state
@@ -2161,6 +2195,16 @@ private fun BrowserDownloadStatus(
                     style = BrowserTheme.typography.labelMedium,
                     color = BrowserTheme.colorScheme.primary,
                 )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Dismiss download status",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
             if (state is DownloadState.Active) {
                 if (progress != null) {

@@ -17,6 +17,46 @@ data class PrivacySettings(
     val httpsOnlyEnabled: Boolean = false,
 )
 
+internal data class StoredPrivacySettings(
+    val legacyAdBlockingEnabled: Boolean? = null,
+    val geckoTrackingProtectionEnabled: Boolean? = null,
+    val uBlockOriginEnabled: Boolean? = null,
+    val fingerprintingProtectionEnabled: Boolean? = null,
+    val cryptominingProtectionEnabled: Boolean? = null,
+    val thirdPartyCookieIsolationEnabled: Boolean? = null,
+    val httpsOnlyEnabled: Boolean? = null,
+)
+
+internal fun restorePrivacySettings(stored: StoredPrivacySettings): PrivacySettings? {
+    if (
+        stored.legacyAdBlockingEnabled == null &&
+        stored.geckoTrackingProtectionEnabled == null &&
+        stored.uBlockOriginEnabled == null &&
+        stored.fingerprintingProtectionEnabled == null &&
+        stored.cryptominingProtectionEnabled == null &&
+        stored.thirdPartyCookieIsolationEnabled == null &&
+        stored.httpsOnlyEnabled == null
+    ) {
+        return null
+    }
+
+    val defaults = PrivacySettings()
+    val legacyFallback = stored.legacyAdBlockingEnabled
+        ?: stored.geckoTrackingProtectionEnabled
+        ?: defaults.geckoTrackingProtectionEnabled
+    return PrivacySettings(
+        geckoTrackingProtectionEnabled = stored.geckoTrackingProtectionEnabled ?: legacyFallback,
+        uBlockOriginEnabled = stored.uBlockOriginEnabled ?: legacyFallback,
+        fingerprintingProtectionEnabled = stored.fingerprintingProtectionEnabled
+            ?: defaults.fingerprintingProtectionEnabled,
+        cryptominingProtectionEnabled = stored.cryptominingProtectionEnabled
+            ?: defaults.cryptominingProtectionEnabled,
+        thirdPartyCookieIsolationEnabled = stored.thirdPartyCookieIsolationEnabled
+            ?: defaults.thirdPartyCookieIsolationEnabled,
+        httpsOnlyEnabled = stored.httpsOnlyEnabled ?: defaults.httpsOnlyEnabled,
+    )
+}
+
 internal enum class SiteConnectionStatus {
     HTTPS,
     HTTP,

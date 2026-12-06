@@ -3,7 +3,12 @@ package dev.fetchx.browser
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.fetchx.core.download.DownloadItem
+import dev.fetchx.core.download.DownloadPriority
+import dev.fetchx.core.download.DownloadState
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -60,5 +65,46 @@ class BrowserBottomBarInstrumentedTest {
         composeRule.onNodeWithContentDescription("Tabs, 1 tab").assertExists()
         composeRule.runOnIdle { tabCount.value = 3 }
         composeRule.onNodeWithContentDescription("Tabs, 3 tabs").assertExists()
+    }
+
+    @Test
+    fun downloadStatusCanBeDismissedWithoutOpeningDownloads() {
+        val isVisible = mutableStateOf(true)
+        val didNavigateToDownloads = mutableStateOf(false)
+
+        composeRule.setContent {
+            FetchXBrowserTheme {
+                if (isVisible.value) {
+                    BrowserDownloadStatus(
+                        item = DownloadItem(
+                            id = "download-1",
+                            fileName = "video.mp4",
+                            url = "https://example.com/video.mp4",
+                            destinationPath = "/downloads/video.mp4",
+                            state = DownloadState.Active(
+                                downloadedBytes = 10L,
+                                totalBytes = 100L,
+                                speedBytesPerSec = 5L,
+                                etaSeconds = 18L,
+                                segmentCount = 1,
+                            ),
+                            priority = DownloadPriority.NORMAL,
+                            engine = "native",
+                            mimeType = "video/mp4",
+                            totalBytes = 100L,
+                            createdAt = 0L,
+                        ),
+                        onClick = { didNavigateToDownloads.value = true },
+                        onDismiss = { isVisible.value = false },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Dismiss download status").performClick()
+        composeRule.runOnIdle {
+            assertFalse(isVisible.value)
+            assertFalse(didNavigateToDownloads.value)
+        }
     }
 }

@@ -26,6 +26,31 @@ class PrivacyControllerTest {
     }
 
     @Test
+    fun `legacy privacy preference restores new settings using compatibility friendly defaults`() {
+        val restored = requireNotNull(
+            restorePrivacySettings(
+                StoredPrivacySettings(legacyAdBlockingEnabled = true),
+            ),
+        )
+
+        assertEquals(PrivacySettings(), restored)
+    }
+
+    @Test
+    fun `new privacy preference restores even when legacy keys are absent`() {
+        val restored = requireNotNull(
+            restorePrivacySettings(
+                StoredPrivacySettings(thirdPartyCookieIsolationEnabled = true),
+            ),
+        )
+
+        assertEquals(
+            PrivacySettings().copy(thirdPartyCookieIsolationEnabled = true),
+            restored,
+        )
+    }
+
+    @Test
     fun `setting changes publish immutable state and notify only when changed`() {
         val controller = PrivacyController()
         var changes = 0
