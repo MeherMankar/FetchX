@@ -14,12 +14,11 @@ use yt_dlp_rs::{
 };
 
 use crate::{
-    NativeMediaError, NativeMediaProcessor, YtDlpError, YtDlpFormat, YtDlpProcessExit,
-    YtDlpProcessRunner, YtDlpRunnerEvent, YtDlpRunnerFuture,
+    FfmpegConfig, FfmpegError, FfmpegProcessor, MediaProcessRequest, TranscodePreset, YtDlpError,
+    YtDlpFormat, YtDlpProcessExit, YtDlpProcessRunner, YtDlpRunnerEvent, YtDlpRunnerFuture,
 };
 
 const NATIVE_VERSION: &str = "yt-dlp-rs 1.0.0-rc.2 (yt-dlp 2026.10.26)";
-const MAX_OUTPUT_BYTES: u64 = 100 * 1024 * 1024 * 1024;
 const MAX_DISCOVERED_FORMATS: usize = 100;
 const PROGRESS_PREFIX: &str = "FETCHX_PROGRESS|";
 
@@ -32,7 +31,22 @@ struct NativeYtDlpRequest {
     audio_format: Option<YtDlpAudioFormat>,
 }
 
-pub struct NativeYtDlpProcessRunner;
+#[derive(Clone, Debug)]
+pub struct NativeYtDlpProcessRunner {
+    ffmpeg_config: FfmpegConfig,
+}
+
+impl Default for NativeYtDlpProcessRunner {
+    fn default() -> Self {
+        Self::new(FfmpegConfig::new())
+    }
+}
+
+impl NativeYtDlpProcessRunner {
+    pub fn new(ffmpeg_config: FfmpegConfig) -> Self {
+        Self { ffmpeg_config }
+    }
+}
 
 impl YtDlpProcessRunner for NativeYtDlpProcessRunner {
     fn validate_version<'a>(
@@ -54,6 +68,7 @@ impl YtDlpProcessRunner for NativeYtDlpProcessRunner {
             Ok(request) => request,
             Err(error) => return Box::pin(async move { Err(error) }),
         };
+        let ffmpeg_config = self.ffmpeg_config.clone();
         Box::pin(async move {
             let interrupt = Interrupt::new();
             let worker_interrupt = interrupt.clone();
@@ -64,25 +79,25 @@ impl YtDlpProcessRunner for NativeYtDlpProcessRunner {
             if *stop.borrow_and_update() {
                 interrupt.cancel();
             }
-            loop {
+            let audio_conversion = loop {
                 tokio::select! {
                     result = &mut worker => {
-                        return match result {
-                            Ok(Ok(())) => Ok(YtDlpProcessExit { success: true, code: Some(0) }),
+                        match result {
+                            Ok(Ok(conversion)) => break conversion,
                             Ok(Err(_)) if interrupt.is_requested() => {
-                                Ok(YtDlpProcessExit { success: false, code: Some(130) })
+                                return Ok(YtDlpProcessExit { success: false, code: Some(130) });
                             }
-                            Ok(Err(error)) => Err(error),
-                            Err(_) => Err(YtDlpError::RuntimeFailure(
+                            Ok(Err(error)) => return Err(error),
+                            Err(_) => return Err(YtDlpError::RuntimeFailure(
                                 "native yt-dlp worker terminated unexpectedly".into(),
                             )),
-                        };
+                        }
                     }
                     changed = stop.changed() => {
                         if changed.is_err() || *stop.borrow_and_update() {
                             interrupt.cancel();
                             return match worker.await {
-                                Ok(Err(_)) | Ok(Ok(())) => {
+                                Ok(Err(_)) | Ok(Ok(_)) => {
                                     Ok(YtDlpProcessExit { success: false, code: Some(130) })
                                 }
                                 Err(_) => Err(YtDlpError::RuntimeFailure(
@@ -92,7 +107,28 @@ impl YtDlpProcessRunner for NativeYtDlpProcessRunner {
                         }
                     }
                 }
+            };
+            if let Some((source, destination)) = audio_conversion {
+                let processor = FfmpegProcessor::initialize(ffmpeg_config)
+                    .await
+                    .map_err(map_ffmpeg_error)?;
+                let request = MediaProcessRequest::transcode(
+                    &source,
+                    &destination,
+                    TranscodePreset::Mp3Audio,
+                );
+                processor
+                    .process(request, stop.clone())
+                    .await
+                    .map_err(map_ffmpeg_error)?;
+                tokio::fs::remove_file(source)
+                    .await
+                    .map_err(|error| YtDlpError::RuntimeFailure(error.to_string()))?;
             }
+            Ok(YtDlpProcessExit {
+                success: true,
+                code: Some(0),
+            })
         })
     }
 
@@ -227,7 +263,7 @@ fn run_request(
     request: NativeYtDlpRequest,
     interrupt: Interrupt,
     events: mpsc::Sender<YtDlpRunnerEvent>,
-) -> Result<(), YtDlpError> {
+) -> Result<Option<(PathBuf, PathBuf)>, YtDlpError> {
     let client = native_client()?;
     let mut extraction_options = ExtractionOptions::default();
     extraction_options.interrupt = Some(interrupt.clone());
@@ -305,19 +341,17 @@ fn run_request(
         downloaded = downloaded.saturating_add(size);
     }
 
-    if let Some(YtDlpAudioFormat::Mp3) = request.audio_format {
+    let audio_conversion = if let Some(YtDlpAudioFormat::Mp3) = request.audio_format {
         let source = request.workspace.join(format!(
             "native-stream-0.{}",
             safe_extension(&streams[0].ext)
         ));
         let destination = request.workspace.join("native-audio.mp3");
-        NativeMediaProcessor::audio_to_mp3(&source, &destination, MAX_OUTPUT_BYTES, || {
-            interrupt.is_requested()
-        })
-        .map_err(map_native_media_error)?;
-        fs::remove_file(source).map_err(|error| YtDlpError::RuntimeFailure(error.to_string()))?;
-    }
-    Ok(())
+        Some((source, destination))
+    } else {
+        None
+    };
+    Ok(audio_conversion)
 }
 
 fn selectors_for_request(
@@ -442,9 +476,9 @@ fn map_native_error(error: NativeYtDlpError, interrupt: &Interrupt) -> YtDlpErro
     YtDlpError::RuntimeFailure(error.to_string())
 }
 
-fn map_native_media_error(error: NativeMediaError) -> YtDlpError {
+fn map_ffmpeg_error(error: FfmpegError) -> YtDlpError {
     match error {
-        NativeMediaError::Cancelled => YtDlpError::ProcessFailure { code: Some(130) },
+        FfmpegError::Cancelled => YtDlpError::ProcessFailure { code: Some(130) },
         other => YtDlpError::RuntimeFailure(other.to_string()),
     }
 }

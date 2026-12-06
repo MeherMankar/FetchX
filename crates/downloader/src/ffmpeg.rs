@@ -1,25 +1,23 @@
 use std::{
+    ffi::OsString,
     io,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    process::{ExitStatus, Stdio},
+    sync::Arc,
     time::Duration,
 };
 
 use fetchx_models::ResourcePressure;
+use serde_json::Value;
 use thiserror::Error;
 use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::{Child, Command},
     sync::{Semaphore, watch},
-    time::sleep,
+    time::{Instant, sleep},
 };
-use tracing::debug;
-
-use crate::native_media::{NativeMediaError, NativeMediaProcessor};
-use crate::native_mp4::{NativeMp4Error, NativeMp4Info, NativeMp4Processor};
-use crate::native_oxideav::{NativeOxideavError, NativeOxideavProcessor};
-use crate::native_video::{NativeVideoError, NativeVideoProcessor};
+use tracing::warn;
+use uuid::Uuid;
 
 const DEFAULT_PROCESS_TIMEOUT: Duration = Duration::from_secs(60 * 60 * 6);
 const MAX_PROCESS_TIMEOUT: Duration = Duration::from_secs(60 * 60 * 24);
@@ -27,24 +25,17 @@ const DEFAULT_MAX_OUTPUT_BYTES: u64 = 100 * 1024 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENT_PROCESSES: usize = 1;
 const MAX_CONCURRENT_PROCESSES: usize = 2;
+const MAX_PROBE_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PROCESS_DIAGNOSTIC_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct FfmpegConfig {
+    ffmpeg_executable: Option<PathBuf>,
+    ffprobe_executable: Option<PathBuf>,
+    library_directory: Option<PathBuf>,
     process_timeout: Duration,
     max_output_bytes: u64,
     max_concurrent_processes: usize,
-}
-
-fn is_srt_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("srt"))
-}
-
-fn is_wav_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"))
 }
 
 impl Default for FfmpegConfig {
@@ -56,10 +47,28 @@ impl Default for FfmpegConfig {
 impl FfmpegConfig {
     pub fn new() -> Self {
         Self {
+            ffmpeg_executable: None,
+            ffprobe_executable: None,
+            library_directory: None,
             process_timeout: DEFAULT_PROCESS_TIMEOUT,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             max_concurrent_processes: DEFAULT_MAX_CONCURRENT_PROCESSES,
         }
+    }
+
+    pub fn with_ffmpeg_executable(mut self, executable: impl Into<PathBuf>) -> Self {
+        self.ffmpeg_executable = Some(executable.into());
+        self
+    }
+
+    pub fn with_ffprobe_executable(mut self, executable: impl Into<PathBuf>) -> Self {
+        self.ffprobe_executable = Some(executable.into());
+        self
+    }
+
+    pub fn with_library_directory(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.library_directory = Some(directory.into());
+        self
     }
 
     pub fn with_process_timeout(mut self, timeout: Duration) -> Self {
@@ -95,9 +104,9 @@ pub enum MediaContainer {
 }
 
 impl MediaContainer {
-    fn oxideav_muxer(self) -> &'static str {
+    fn ffmpeg_muxer(self) -> &'static str {
         match self {
-            Self::Mp4 => "mov",
+            Self::Mp4 => "mp4",
             Self::Matroska => "matroska",
             Self::WebM => "webm",
             Self::WebVtt => "webvtt",
@@ -108,7 +117,7 @@ impl MediaContainer {
             Self::Ogg => "ogg",
             Self::Avi => "avi",
             Self::MpegTs => "mpegts",
-            Self::Yuv4mpegpipe => "y4m",
+            Self::Yuv4mpegpipe => "yuv4mpegpipe",
         }
     }
 }
@@ -208,12 +217,26 @@ pub struct MediaProcessOutput {
 pub enum FfmpegError {
     #[error("media processing configuration is invalid")]
     InvalidConfiguration,
-    #[error("the requested media operation is not supported by native processing")]
-    NativeUnsupported,
-    #[error("native media processing task failed")]
-    NativeTaskFailed,
-    #[error("native media processing task timed out")]
-    NativeTaskTimeout,
+    #[error("the requested media operation is not supported by FFmpeg")]
+    UnsupportedOperation,
+    #[error("{0} executable could not be found")]
+    ExecutableNotFound(&'static str),
+    #[error("could not start {tool}: {message}")]
+    ProcessStart { tool: &'static str, message: String },
+    #[error("{tool} exited with code {code:?}: {diagnostic}")]
+    ProcessFailed {
+        tool: &'static str,
+        code: Option<i32>,
+        diagnostic: String,
+    },
+    #[error("ffprobe returned invalid or incomplete media information")]
+    InvalidProbeOutput,
+    #[error("ffprobe output exceeded its configured limit")]
+    ProbeOutputTooLarge,
+    #[error("media processing task failed")]
+    TaskFailed,
+    #[error("media processing task timed out")]
+    TaskTimeout,
     #[error("media output exceeded its configured size limit")]
     OutputTooLarge,
     #[error("input path is not an existing regular file")]
@@ -226,17 +249,25 @@ pub enum FfmpegError {
     DestinationExists,
     #[error("media operation was cancelled")]
     Cancelled,
-    #[error("native MP4 processing failed: {0}")]
-    NativeMp4(#[from] NativeMp4Error),
-    #[error("native media processing failed: {0}")]
-    NativeMedia(#[from] NativeMediaError),
-    #[error("native OxideAV media processing failed: {0}")]
-    NativeOxideav(#[from] NativeOxideavError),
-    #[error("native video processing failed: {0}")]
-    NativeVideo(#[from] NativeVideoError),
+}
+
+struct ProcessOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stdout_truncated: bool,
+    stderr: String,
+}
+
+struct ProcessOptions<'a> {
+    stdout_limit: usize,
+    library_directory: Option<&'a Path>,
+    output_limit: Option<(&'a Path, u64)>,
 }
 
 pub struct FfmpegProcessor {
+    ffmpeg_executable: PathBuf,
+    ffprobe_executable: PathBuf,
+    library_directory: Option<PathBuf>,
     process_timeout: Duration,
     max_output_bytes: u64,
     process_slots: Arc<Semaphore>,
@@ -255,8 +286,22 @@ impl FfmpegProcessor {
         {
             return Err(FfmpegError::InvalidConfiguration);
         }
+
+        let ffmpeg_executable = config
+            .ffmpeg_executable
+            .or_else(|| std::env::var_os("FETCHX_FFMPEG_PATH").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from(default_executable_name("ffmpeg")));
+        let ffprobe_executable = config
+            .ffprobe_executable
+            .or_else(|| std::env::var_os("FETCHX_FFPROBE_PATH").map(PathBuf::from))
+            .or_else(|| sibling_probe_executable(&ffmpeg_executable))
+            .unwrap_or_else(|| PathBuf::from(default_executable_name("ffprobe")));
+
         let (pressure_sender, pressure) = watch::channel(ResourcePressure::Normal);
         Ok(Self {
+            ffmpeg_executable,
+            ffprobe_executable,
+            library_directory: config.library_directory,
             process_timeout: config.process_timeout,
             max_output_bytes: config.max_output_bytes,
             process_slots: Arc::new(Semaphore::new(config.max_concurrent_processes)),
@@ -276,115 +321,39 @@ impl FfmpegProcessor {
     ) -> Result<MediaInfo, FfmpegError> {
         let _permit = self.acquire_slot(cancellation.clone()).await?;
         let input = canonical_input(input.as_ref()).await?;
-        if is_srt_path(&input) {
-            if *cancellation.borrow() {
-                return Err(FfmpegError::Cancelled);
-            }
-            return Ok(MediaInfo {
-                duration: None,
-                format_name: Some("srt".to_owned()),
-                size_bytes: Some(
-                    tokio::fs::metadata(&input)
-                        .await
-                        .map_err(|_| FfmpegError::InvalidInput)?
-                        .len(),
-                ),
-                bit_rate_bits_per_second: None,
-                streams: vec![MediaStream {
-                    kind: MediaStreamKind::Subtitle,
-                    codec: Some("subrip".to_owned()),
-                    width: None,
-                    height: None,
-                    frame_rate: None,
-                    sample_rate_hz: None,
-                    channels: None,
-                }],
-            });
-        }
-        if is_wav_path(&input) {
-            let native_input = input.clone();
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeMediaProcessor::probe_wav(&native_input, || {
-                        cancelled.load(Ordering::Relaxed) || *receiver.borrow()
-                    })
-                },
-            )
-            .await
-            {
-                Ok(info) => return Ok(info),
-                Err(FfmpegError::NativeMedia(NativeMediaError::InvalidInput))
-                | Err(FfmpegError::NativeMedia(NativeMediaError::UnsupportedInput)) => {
-                    debug!("native WAV probe unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if is_mp4_path(&input) {
-            let native_input = input.clone();
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeMp4Processor::probe_with_cancel(&native_input, || {
-                        cancelled.load(Ordering::Relaxed) || *receiver.borrow()
-                    })
-                },
-            )
-            .await
-            {
-                Ok(info) => return Ok(media_info_from_native_mp4(info)),
-                Err(FfmpegError::NativeMp4(NativeMp4Error::InvalidInput))
-                | Err(FfmpegError::NativeMp4(NativeMp4Error::UnsupportedCodec)) => {
-                    debug!("native MP4 probe unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if NativeMediaProcessor::supports_audio_probe_path(&input) {
-            let native_input = input.clone();
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeMediaProcessor::probe_audio(&native_input, || {
-                        cancelled.load(Ordering::Relaxed) || *receiver.borrow()
-                    })
-                },
-            )
-            .await
-            {
-                Ok(info) => return Ok(info),
-                Err(FfmpegError::NativeMedia(NativeMediaError::InvalidInput))
-                | Err(FfmpegError::NativeMedia(NativeMediaError::UnsupportedInput)) => {
-                    debug!("native audio probe unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        let native_input = input.clone();
-        match run_native_task(
+        let args = vec![
+            OsString::from("-v"),
+            OsString::from("error"),
+            OsString::from("-show_entries"),
+            OsString::from(
+                "format=duration,format_name,size,bit_rate:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels",
+            ),
+            OsString::from("-show_format"),
+            OsString::from("-show_streams"),
+            OsString::from("-of"),
+            OsString::from("json"),
+            input.as_os_str().to_os_string(),
+        ];
+        let output = run_process(
+            &self.ffprobe_executable,
+            "ffprobe",
+            args,
             self.process_timeout,
-            cancellation.clone(),
-            move |cancelled, receiver| {
-                NativeOxideavProcessor::probe(&native_input, || {
-                    cancelled.load(Ordering::Relaxed) || *receiver.borrow()
-                })
+            cancellation,
+            ProcessOptions {
+                stdout_limit: MAX_PROBE_OUTPUT_BYTES,
+                library_directory: self.library_directory.as_deref(),
+                output_limit: None,
             },
         )
-        .await
-        {
-            Ok(info) => return Ok(info),
-            Err(FfmpegError::NativeOxideav(
-                NativeOxideavError::UnsupportedInput | NativeOxideavError::Container(_),
-            )) => {
-                debug!("native OxideAV probe unsupported");
-            }
-            Err(error) => return Err(error),
+        .await?;
+        if !output.status.success() {
+            return Err(process_failed("ffprobe", output));
         }
-        Err(FfmpegError::NativeUnsupported)
+        if output.stdout_truncated {
+            return Err(FfmpegError::ProbeOutputTooLarge);
+        }
+        media_info_from_probe(&output.stdout, &input).await
     }
 
     /// Combines the first video stream from one file with the first audio
@@ -397,105 +366,32 @@ impl FfmpegProcessor {
         cancellation: watch::Receiver<bool>,
     ) -> Result<MediaProcessOutput, FfmpegError> {
         let _permit = self.acquire_slot(cancellation.clone()).await?;
-        if *cancellation.borrow() {
-            return Err(FfmpegError::Cancelled);
-        }
-
         let video = canonical_input(video_input.as_ref()).await?;
         let audio = canonical_input(audio_input.as_ref()).await?;
         let destination = resolve_destination(output.as_ref(), &video).await?;
         if same_path(&audio, &destination) {
             return Err(FfmpegError::InputOutputCollision);
         }
-
-        if is_mp4_path(&video) && is_mp4_path(&audio) && uses_mp4_output(&destination) {
-            let native_video = video.clone();
-            let native_audio = audio.clone();
-            let native_output = destination.clone();
-            let max_output_bytes = self.max_output_bytes;
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeMp4Processor::merge_h264_aac(
-                        &native_video,
-                        &native_audio,
-                        &native_output,
-                        max_output_bytes,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
+        let muxer = muxer_from_path(&destination).ok_or(FfmpegError::UnsupportedOperation)?;
+        let temporary = temporary_output_path(&destination);
+        let mut args = base_arguments();
+        args.extend([
+            OsString::from("-i"),
+            video.as_os_str().to_os_string(),
+            OsString::from("-i"),
+            audio.as_os_str().to_os_string(),
+            OsString::from("-map"),
+            OsString::from("0:v:0"),
+            OsString::from("-map"),
+            OsString::from("1:a:0"),
+            OsString::from("-c"),
+            OsString::from("copy"),
+            OsString::from("-f"),
+            OsString::from(muxer),
+            temporary.as_os_str().to_os_string(),
+        ]);
+        self.execute_to_destination(args, temporary, destination, cancellation)
             .await
-            {
-                Ok(info) => {
-                    return Ok(MediaProcessOutput {
-                        destination,
-                        size_bytes: info.size_bytes,
-                    });
-                }
-                Err(FfmpegError::NativeMp4(
-                    NativeMp4Error::InvalidInput
-                    | NativeMp4Error::UnsupportedCodec
-                    | NativeMp4Error::RequiredTrackMissing
-                    | NativeMp4Error::UnsupportedTiming,
-                )) => {
-                    debug!("native MP4 merge unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-
-        let oxideav_muxer = destination
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(|extension| {
-                if extension.eq_ignore_ascii_case("mkv") {
-                    "matroska"
-                } else if extension.eq_ignore_ascii_case("mp4") {
-                    "mov"
-                } else {
-                    ""
-                }
-            })
-            .filter(|muxer| !muxer.is_empty());
-        if let Some(output_container) = oxideav_muxer {
-            let native_video = video.clone();
-            let native_audio = audio.clone();
-            let native_output = destination.clone();
-            let max_output_bytes = self.max_output_bytes;
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeOxideavProcessor::merge_video_audio(
-                        &native_video,
-                        &native_audio,
-                        &native_output,
-                        output_container,
-                        max_output_bytes,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
-            .await
-            {
-                Ok(size_bytes) => {
-                    return Ok(MediaProcessOutput {
-                        destination,
-                        size_bytes,
-                    });
-                }
-                Err(FfmpegError::NativeOxideav(
-                    NativeOxideavError::UnsupportedInput | NativeOxideavError::Container(_),
-                )) => {
-                    debug!("native OxideAV merge unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-
-        Err(FfmpegError::NativeUnsupported)
     }
 
     pub async fn process(
@@ -506,624 +402,117 @@ impl FfmpegProcessor {
         let _permit = self.acquire_slot(cancellation.clone()).await?;
         let input = canonical_input(&request.input).await?;
         let destination = resolve_destination(&request.output, &input).await?;
-        if is_srt_path(&input)
-            && matches!(
-                request.operation,
-                MediaOperation::Remux {
-                    container: MediaContainer::WebVtt
-                }
-            )
+        let operation = request.operation;
+        let subtitle = match &operation {
+            MediaOperation::MuxSubtitle { subtitle, .. } => Some(canonical_input(subtitle).await?),
+            _ => None,
+        };
+        if subtitle
+            .as_ref()
+            .is_some_and(|path| same_path(path, &destination))
         {
-            let native_input = input.clone();
-            let native_output = destination.clone();
-            let max_output_bytes = self.max_output_bytes;
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeMediaProcessor::srt_to_webvtt(
-                        &native_input,
-                        &native_output,
-                        max_output_bytes,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
+            return Err(FfmpegError::InputOutputCollision);
+        }
+        let temporary = temporary_output_path(&destination);
+        let args = build_process_arguments(
+            &input,
+            &temporary,
+            &operation,
+            subtitle.as_deref(),
+            request.metadata.as_ref(),
+        )?;
+        self.execute_to_destination(args, temporary, destination, cancellation)
             .await
-            {
-                Ok(size_bytes) => {
-                    return Ok(MediaProcessOutput {
-                        destination,
-                        size_bytes,
-                    });
-                }
-                Err(FfmpegError::NativeMedia(NativeMediaError::InvalidInput))
-                | Err(FfmpegError::NativeMedia(NativeMediaError::UnsupportedInput)) => {
-                    debug!("native SRT-to-WebVTT conversion unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if is_wav_path(&input)
-            && matches!(
-                request.operation,
-                MediaOperation::Transcode {
-                    preset: TranscodePreset::FlacAudio
-                }
-            )
-        {
-            let native_input = input.clone();
-            let native_output = destination.clone();
-            let max_output_bytes = self.max_output_bytes;
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeMediaProcessor::wav_to_flac(
-                        &native_input,
-                        &native_output,
-                        max_output_bytes,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
-            .await
-            {
-                Ok(size_bytes) => {
-                    return Ok(MediaProcessOutput {
-                        destination,
-                        size_bytes,
-                    });
-                }
-                Err(FfmpegError::NativeMedia(NativeMediaError::InvalidInput))
-                | Err(FfmpegError::NativeMedia(NativeMediaError::UnsupportedInput)) => {
-                    debug!("native WAV-to-FLAC conversion unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if matches!(
-            request.operation,
-            MediaOperation::Transcode {
-                preset: TranscodePreset::FlacAudio
-            }
-        ) {
-            let native_input = input.clone();
-            let native_output = destination.clone();
-            let max_output_bytes = self.max_output_bytes;
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeMediaProcessor::audio_to_flac(
-                        &native_input,
-                        &native_output,
-                        max_output_bytes,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
-            .await
-            {
-                Ok(size_bytes) => {
-                    return Ok(MediaProcessOutput {
-                        destination,
-                        size_bytes,
-                    });
-                }
-                Err(FfmpegError::NativeMedia(NativeMediaError::InvalidInput))
-                | Err(FfmpegError::NativeMedia(NativeMediaError::UnsupportedInput)) => {
-                    debug!("native audio-to-FLAC conversion unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if matches!(
-            request.operation,
-            MediaOperation::Transcode {
-                preset: TranscodePreset::Mp3Audio
-            }
-        ) {
-            let native_input = input.clone();
-            let native_output = destination.clone();
-            let max_output_bytes = self.max_output_bytes;
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeMediaProcessor::audio_to_mp3(
-                        &native_input,
-                        &native_output,
-                        max_output_bytes,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
-            .await
-            {
-                Ok(size_bytes) => {
-                    return Ok(MediaProcessOutput {
-                        destination,
-                        size_bytes,
-                    });
-                }
-                Err(FfmpegError::NativeMedia(NativeMediaError::InvalidInput))
-                | Err(FfmpegError::NativeMedia(NativeMediaError::UnsupportedInput)) => {
-                    debug!("native audio-to-MP3 conversion unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if matches!(
-            request.operation,
-            MediaOperation::Transcode {
-                preset: TranscodePreset::WavAudio
-            }
-        ) {
-            let native_input = input.clone();
-            let native_output = destination.clone();
-            let max_output_bytes = self.max_output_bytes;
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeMediaProcessor::audio_to_wav(
-                        &native_input,
-                        &native_output,
-                        max_output_bytes,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
-            .await
-            {
-                Ok(size_bytes) => {
-                    return Ok(MediaProcessOutput {
-                        destination,
-                        size_bytes,
-                    });
-                }
-                Err(FfmpegError::NativeMedia(NativeMediaError::InvalidInput))
-                | Err(FfmpegError::NativeMedia(NativeMediaError::UnsupportedInput)) => {
-                    debug!("native audio-to-WAV conversion unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if is_mp4_path(&input)
-            && matches!(
-                request.operation,
-                MediaOperation::Remux {
-                    container: MediaContainer::WebM
-                }
-            )
-        {
-            let native_input = input.clone();
-            let native_output = destination.clone();
-            let max_output_bytes = self.max_output_bytes;
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeMp4Processor::remux_to_webm(
-                        &native_input,
-                        &native_output,
-                        max_output_bytes,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
-            .await
-            {
-                Ok(size_bytes) => {
-                    return Ok(MediaProcessOutput {
-                        destination,
-                        size_bytes,
-                    });
-                }
-                Err(FfmpegError::NativeMp4(NativeMp4Error::InvalidInput))
-                | Err(FfmpegError::NativeMp4(NativeMp4Error::UnsupportedCodec))
-                | Err(FfmpegError::NativeMp4(NativeMp4Error::UnsupportedTiming)) => {
-                    debug!("native MP4-to-WebM remux unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if is_mp4_path(&input)
-            && matches!(
-                request.operation,
-                MediaOperation::Remux {
-                    container: MediaContainer::Mp4
-                }
-            )
-        {
-            let native_input = input.clone();
-            let native_output = destination.clone();
-            let max_output_bytes = self.max_output_bytes;
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeMp4Processor::remux(
-                        &native_input,
-                        &native_output,
-                        max_output_bytes,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
-            .await
-            {
-                Ok(info) => {
-                    return Ok(MediaProcessOutput {
-                        destination,
-                        size_bytes: info.size_bytes,
-                    });
-                }
-                Err(FfmpegError::NativeMp4(NativeMp4Error::InvalidInput))
-                | Err(FfmpegError::NativeMp4(NativeMp4Error::UnsupportedCodec)) => {
-                    debug!("native MP4 remux unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if let MediaOperation::MuxSubtitle {
-            container,
-            subtitle,
-        } = request.operation.clone()
-        {
-            let native_input = input.clone();
-            let native_output = destination.clone();
-            let output_container = container.oxideav_muxer();
-            let max_output_bytes = self.max_output_bytes;
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeOxideavProcessor::mux_subtitle_sidecar(
-                        &native_input,
-                        &subtitle,
-                        &native_output,
-                        output_container,
-                        max_output_bytes,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
-            .await
-            {
-                Ok(size_bytes) => {
-                    return Ok(MediaProcessOutput {
-                        destination,
-                        size_bytes,
-                    });
-                }
-                Err(FfmpegError::NativeOxideav(
-                    NativeOxideavError::UnsupportedInput | NativeOxideavError::Container(_),
-                )) => {
-                    debug!("native OxideAV mux-subtitle unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if let MediaOperation::Trim {
-            container,
-            start,
-            end,
-        } = request.operation.clone()
-        {
-            let native_input = input.clone();
-            let native_output = destination.clone();
-            let output_container = container.oxideav_muxer();
-            let max_output_bytes = self.max_output_bytes;
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeOxideavProcessor::trim(
-                        &native_input,
-                        &native_output,
-                        start,
-                        end,
-                        output_container,
-                        max_output_bytes,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
-            .await
-            {
-                Ok(size_bytes) => {
-                    return Ok(MediaProcessOutput {
-                        destination,
-                        size_bytes,
-                    });
-                }
-                Err(FfmpegError::NativeOxideav(
-                    NativeOxideavError::UnsupportedInput | NativeOxideavError::Container(_),
-                )) => {
-                    debug!("native OxideAV trim unsupported");
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        // ── H264AacMp4 ──────────────────────────────────────────────────────
-        if matches!(
-            request.operation,
-            MediaOperation::Transcode {
-                preset: TranscodePreset::H264AacMp4
-            }
-        ) {
-            // Fast path: input is already H.264+AAC in MP4 → stream copy.
-            if is_mp4_path(&input) {
-                let native_input = input.clone();
-                let native_output = destination.clone();
-                let max_output_bytes = self.max_output_bytes;
-                match run_native_task(
-                    self.process_timeout,
-                    cancellation.clone(),
-                    move |cancelled, receiver| {
-                        NativeMp4Processor::remux(
-                            &native_input,
-                            &native_output,
-                            max_output_bytes,
-                            || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                        )
-                    },
-                )
-                .await
-                {
-                    Ok(info) => {
-                        return Ok(MediaProcessOutput {
-                            destination,
-                            size_bytes: info.size_bytes,
-                        });
-                    }
-                    Err(FfmpegError::NativeMp4(
-                        NativeMp4Error::InvalidInput | NativeMp4Error::UnsupportedCodec,
-                    )) => {
-                        debug!("H264AacMp4: native MP4 remux unsupported, trying audio transcode");
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            // Slow path: re-encode audio to AAC, keep video stream copy via OxideAV.
-            {
-                let native_input = input.clone();
-                let native_output = destination.clone();
-                let max_output_bytes = self.max_output_bytes;
-                match run_native_task(
-                    self.process_timeout,
-                    cancellation.clone(),
-                    move |cancelled, receiver| {
-                        NativeMediaProcessor::audio_to_aac(
-                            &native_input,
-                            &native_output,
-                            128_000,
-                            max_output_bytes,
-                            || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                        )
-                    },
-                )
-                .await
-                {
-                    Ok(size_bytes) => {
-                        return Ok(MediaProcessOutput {
-                            destination,
-                            size_bytes,
-                        });
-                    }
-                    Err(FfmpegError::NativeMedia(
-                        NativeMediaError::InvalidInput | NativeMediaError::UnsupportedInput,
-                    )) => {
-                        debug!("H264AacMp4: audio-to-AAC unsupported");
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        }
+    }
 
-        // ── HevcAacMp4 ──────────────────────────────────────────────────────
-        if matches!(
-            request.operation,
-            MediaOperation::Transcode {
-                preset: TranscodePreset::HevcAacMp4
+    async fn execute_to_destination(
+        &self,
+        args: Vec<OsString>,
+        temporary: PathBuf,
+        destination: PathBuf,
+        cancellation: watch::Receiver<bool>,
+    ) -> Result<MediaProcessOutput, FfmpegError> {
+        let result = run_process(
+            &self.ffmpeg_executable,
+            "ffmpeg",
+            args,
+            self.process_timeout,
+            cancellation,
+            ProcessOptions {
+                stdout_limit: 0,
+                library_directory: self.library_directory.as_deref(),
+                output_limit: Some((&temporary, self.max_output_bytes)),
+            },
+        )
+        .await;
+        let output = match result {
+            Ok(output) if output.status.success() => output,
+            Ok(output) => {
+                let _ = tokio::fs::remove_file(&temporary).await;
+                return Err(process_failed("ffmpeg", output));
             }
-        ) {
-            // Stream-copy path only (no HEVC software encoder available).
-            if is_mp4_path(&input) {
-                let native_input = input.clone();
-                let native_output = destination.clone();
-                let max_output_bytes = self.max_output_bytes;
-                match run_native_task(
-                    self.process_timeout,
-                    cancellation.clone(),
-                    move |cancelled, receiver| {
-                        NativeMp4Processor::remux(
-                            &native_input,
-                            &native_output,
-                            max_output_bytes,
-                            || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                        )
-                    },
-                )
-                .await
+            Err(error) => {
+                if let Err(cleanup_error) = tokio::fs::remove_file(&temporary).await
+                    && cleanup_error.kind() != io::ErrorKind::NotFound
                 {
-                    Ok(info) => {
-                        return Ok(MediaProcessOutput {
-                            destination,
-                            size_bytes: info.size_bytes,
-                        });
-                    }
-                    Err(FfmpegError::NativeMp4(
-                        NativeMp4Error::InvalidInput | NativeMp4Error::UnsupportedCodec,
-                    )) => {
-                        debug!("HevcAacMp4: native MP4 remux unsupported");
-                    }
-                    Err(error) => return Err(error),
+                    return Err(FfmpegError::ProcessStart {
+                        tool: "ffmpeg output cleanup",
+                        message: cleanup_error.to_string(),
+                    });
                 }
+                return Err(error);
             }
+        };
+        if !output.stderr.trim().is_empty() {
+            warn!(diagnostic = %output.stderr.trim(), "FFmpeg completed with diagnostics");
         }
-
-        // ── Vp9OpusWebM ─────────────────────────────────────────────────────
-        if matches!(
-            request.operation,
-            MediaOperation::Transcode {
-                preset: TranscodePreset::Vp9OpusWebM
+        let metadata = match tokio::fs::metadata(&temporary).await {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&temporary).await;
+                return Err(FfmpegError::ProcessStart {
+                    tool: "ffmpeg output",
+                    message: error.to_string(),
+                });
             }
-        ) {
-            // Stream-copy path: input already in WebM/MKV → remux to WebM.
-            {
-                let native_input = input.clone();
-                let native_output = destination.clone();
-                let max_output_bytes = self.max_output_bytes;
-                match run_native_task(
-                    self.process_timeout,
-                    cancellation.clone(),
-                    move |cancelled, receiver| {
-                        NativeOxideavProcessor::remux(
-                            &native_input,
-                            &native_output,
-                            MediaContainer::WebM.oxideav_muxer(),
-                            max_output_bytes,
-                            || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                        )
-                    },
-                )
-                .await
-                {
-                    Ok(size_bytes) => {
-                        return Ok(MediaProcessOutput {
-                            destination,
-                            size_bytes,
-                        });
-                    }
-                    Err(FfmpegError::NativeOxideav(
-                        NativeOxideavError::UnsupportedInput | NativeOxideavError::Container(_),
-                    )) => {
-                        debug!("Vp9OpusWebM: stream-copy unsupported, trying audio transcode");
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            // Audio transcode path: re-encode audio to Opus, remux to WebM.
-            {
-                let native_input = input.clone();
-                let native_output = destination.clone();
-                let max_output_bytes = self.max_output_bytes;
-                match run_native_task(
-                    self.process_timeout,
-                    cancellation.clone(),
-                    move |cancelled, receiver| {
-                        NativeMediaProcessor::audio_to_opus(
-                            &native_input,
-                            &native_output,
-                            128_000,
-                            max_output_bytes,
-                            || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                        )
-                    },
-                )
-                .await
-                {
-                    Ok(size_bytes) => {
-                        return Ok(MediaProcessOutput {
-                            destination,
-                            size_bytes,
-                        });
-                    }
-                    Err(FfmpegError::NativeMedia(
-                        NativeMediaError::InvalidInput | NativeMediaError::UnsupportedInput,
-                    )) => {
-                        debug!("Vp9OpusWebM: audio-to-Opus unsupported");
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-
-        // ── ExtractThumbnail ─────────────────────────────────────────────────
-        if let MediaOperation::ExtractThumbnail { seek } = request.operation {
-            let native_input = input.clone();
-            let native_output = destination.clone();
-            let max_output_bytes = self.max_output_bytes;
-            return run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeVideoProcessor::extract_thumbnail(
-                        &native_input,
-                        &native_output,
-                        seek,
-                        max_output_bytes,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
-            .await
-            .map(|size_bytes| MediaProcessOutput {
-                destination,
-                size_bytes,
+        };
+        let size_bytes = metadata.len();
+        if size_bytes == 0 {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return Err(FfmpegError::ProcessFailed {
+                tool: "ffmpeg",
+                code: output.status.code(),
+                diagnostic: "FFmpeg produced an empty output file".to_owned(),
             });
         }
-
-        if let MediaOperation::Remux { container } = request.operation {
-            let native_input = input.clone();
-            let native_output = destination.clone();
-            let output_container = container.oxideav_muxer();
-            let max_output_bytes = self.max_output_bytes;
-            let extra_meta: Vec<(String, String)> = if let Some(ref m) = request.metadata {
-                let mut v: Vec<(String, String)> = Vec::new();
-                if let Some(ref t) = m.title {
-                    v.push(("title".to_owned(), t.clone()));
-                }
-                if let Some(ref a) = m.artist {
-                    v.push(("artist".to_owned(), a.clone()));
-                }
-                if let Some(ref a) = m.album {
-                    v.push(("album".to_owned(), a.clone()));
-                }
-                if let Some(y) = m.year {
-                    v.push(("date".to_owned(), y.to_string()));
-                }
-                if let Some(ref c) = m.comment {
-                    v.push(("comment".to_owned(), c.clone()));
-                }
-                v
-            } else {
-                Vec::new()
-            };
-            match run_native_task(
-                self.process_timeout,
-                cancellation.clone(),
-                move |cancelled, receiver| {
-                    NativeOxideavProcessor::remux_with_extra_metadata(
-                        &native_input,
-                        &native_output,
-                        output_container,
-                        max_output_bytes,
-                        &extra_meta,
-                        || cancelled.load(Ordering::Relaxed) || *receiver.borrow(),
-                    )
-                },
-            )
-            .await
-            {
-                Ok(size_bytes) => {
-                    return Ok(MediaProcessOutput {
-                        destination,
-                        size_bytes,
-                    });
-                }
-                Err(FfmpegError::NativeOxideav(
-                    NativeOxideavError::UnsupportedInput | NativeOxideavError::Container(_),
-                )) => {
-                    debug!("native OxideAV remux unsupported");
-                }
-                Err(error) => return Err(error),
+        if size_bytes > self.max_output_bytes {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return Err(FfmpegError::OutputTooLarge);
+        }
+        match tokio::fs::hard_link(&temporary, &destination).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let _ = tokio::fs::remove_file(&temporary).await;
+                return Err(FfmpegError::DestinationExists);
+            }
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&temporary).await;
+                return Err(FfmpegError::ProcessStart {
+                    tool: "ffmpeg output publication",
+                    message: error.to_string(),
+                });
             }
         }
-        Err(FfmpegError::NativeUnsupported)
+        tokio::fs::remove_file(&temporary)
+            .await
+            .map_err(|error| FfmpegError::ProcessStart {
+                tool: "ffmpeg temporary output cleanup",
+                message: error.to_string(),
+            })?;
+        Ok(MediaProcessOutput {
+            destination,
+            size_bytes,
+        })
     }
 
     async fn acquire_slot(
@@ -1141,7 +530,7 @@ impl FfmpegProcessor {
                     _ = cancellation.changed() => return Err(FfmpegError::Cancelled),
                     changed = pressure.changed() => {
                         if changed.is_err() {
-                            return Err(FfmpegError::NativeTaskFailed);
+                            return Err(FfmpegError::TaskFailed);
                         }
                     }
                 }
@@ -1152,12 +541,12 @@ impl FfmpegProcessor {
                 _ = cancellation.changed() => return Err(FfmpegError::Cancelled),
                 changed = pressure.changed() => {
                     if changed.is_err() {
-                        return Err(FfmpegError::NativeTaskFailed);
+                        return Err(FfmpegError::TaskFailed);
                     }
                     continue;
                 }
                 permit = Arc::clone(&self.process_slots).acquire_owned() => {
-                    permit.map_err(|_| FfmpegError::NativeTaskFailed)?
+                    permit.map_err(|_| FfmpegError::TaskFailed)?
                 }
             };
             if *pressure.borrow_and_update() == ResourcePressure::Critical {
@@ -1245,8 +634,8 @@ impl MediaProcessRequest {
         }
     }
 
-    pub fn with_metadata(mut self, m: MetadataOverride) -> Self {
-        self.metadata = Some(m);
+    pub fn with_metadata(mut self, metadata: MetadataOverride) -> Self {
+        self.metadata = Some(metadata);
         self
     }
 }
@@ -1260,19 +649,19 @@ pub fn write_metadata(path: &Path, metadata: &MetadataOverride) -> Result<(), Ff
     {
         return Ok(());
     }
-    let ext = path
+    let extension = path
         .extension()
-        .and_then(|e| e.to_str())
+        .and_then(|value| value.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    match ext.as_str() {
+    match extension.as_str() {
         "mp3" => write_id3v2_tags(path, metadata),
         "m4a" | "aac" => {
-            tracing::warn!(path = %path.display(), "iTunes atom metadata write not yet implemented; skipping");
+            warn!(path = %path.display(), "iTunes atom metadata write is not supported; skipping");
             Ok(())
         }
         other => {
-            tracing::warn!(path = %path.display(), ext = other, "metadata write skipped for unsupported format");
+            warn!(path = %path.display(), ext = other, "metadata write skipped for unsupported format");
             Ok(())
         }
     }
@@ -1301,105 +690,570 @@ fn write_id3v2_tags(path: &Path, metadata: &MetadataOverride) -> Result<(), Ffmp
         });
     }
     tag.write_to_path(path, Version::Id3v24)
-        .map_err(|_| FfmpegError::NativeUnsupported)?;
-    Ok(())
-}
-
-fn is_mp4_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("mp4") || extension.eq_ignore_ascii_case("m4a")
+        .map_err(|error| FfmpegError::ProcessStart {
+            tool: "ID3 metadata writer",
+            message: error.to_string(),
         })
 }
 
-fn uses_mp4_output(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_none_or(|extension| !extension.eq_ignore_ascii_case("mkv"))
-}
-
-fn media_info_from_native_mp4(info: NativeMp4Info) -> MediaInfo {
-    let streams = info
-        .tracks
-        .into_iter()
-        .map(|track| MediaStream {
-            kind: match track.media_type.as_str() {
-                "video" => MediaStreamKind::Video,
-                "audio" => MediaStreamKind::Audio,
-                "subtitle" => MediaStreamKind::Subtitle,
-                _ => MediaStreamKind::Other,
-            },
-            codec: track.codec,
-            width: track.width.map(u32::from),
-            height: track.height.map(u32::from),
-            frame_rate: track.frame_rate,
-            sample_rate_hz: track.sample_rate_hz,
-            channels: track.channels,
-        })
-        .collect();
-    let bit_rate_bits_per_second = (info.duration.as_nanos() > 0).then(|| {
-        u64::try_from((u128::from(info.size_bytes) * 8 * 1_000_000_000) / info.duration.as_nanos())
-            .ok()
-    });
-    MediaInfo {
-        duration: Some(info.duration),
-        format_name: Some("mp4".to_owned()),
-        size_bytes: Some(info.size_bytes),
-        bit_rate_bits_per_second: bit_rate_bits_per_second.flatten(),
-        streams,
-    }
-}
-
-async fn run_native_task<T, E, F>(
-    process_timeout: Duration,
-    mut cancellation: watch::Receiver<bool>,
-    operation: F,
-) -> Result<T, FfmpegError>
-where
-    T: Send + 'static,
-    E: Into<FfmpegError> + Send + 'static,
-    F: FnOnce(Arc<AtomicBool>, watch::Receiver<bool>) -> Result<T, E> + Send + 'static,
-{
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let worker_cancelled = Arc::clone(&cancelled);
-    let worker_cancellation = cancellation.clone();
-    let mut worker =
-        tokio::task::spawn_blocking(move || operation(worker_cancelled, worker_cancellation));
-    tokio::select! {
-        biased;
-        result = &mut worker => match result {
-            Ok(result) => result.map_err(Into::into),
-            Err(_) => Err(FfmpegError::NativeTaskFailed),
-        },
-        result = wait_for_native_cancellation(&mut cancellation) => {
-            cancelled.store(true, Ordering::Relaxed);
-            let _ = worker.await;
-            match result {
-                Ok(()) => Err(FfmpegError::Cancelled),
-                Err(error) => Err(error),
+fn build_process_arguments(
+    input: &Path,
+    output: &Path,
+    operation: &MediaOperation,
+    subtitle: Option<&Path>,
+    metadata: Option<&MetadataOverride>,
+) -> Result<Vec<OsString>, FfmpegError> {
+    let mut arguments = base_arguments();
+    match operation {
+        MediaOperation::Remux { container } => {
+            arguments.push("-i".into());
+            arguments.push(input.as_os_str().to_os_string());
+            match container {
+                MediaContainer::WebVtt | MediaContainer::SubRip => {
+                    arguments.extend(["-map".into(), "0:s:0".into()]);
+                    arguments.extend(["-c:s".into(), container.ffmpeg_muxer().into()]);
+                }
+                MediaContainer::Mp3
+                | MediaContainer::Flac
+                | MediaContainer::Wav
+                | MediaContainer::Ogg => {
+                    arguments.extend(["-map".into(), "0:a:0".into()]);
+                    arguments.extend(["-c".into(), "copy".into()]);
+                }
+                MediaContainer::Yuv4mpegpipe => {
+                    arguments.extend(["-map".into(), "0:v:0".into()]);
+                    arguments.extend(["-c".into(), "copy".into()]);
+                }
+                _ => {
+                    arguments.extend(["-map".into(), "0".into()]);
+                    arguments.extend(["-c".into(), "copy".into()]);
+                }
+            }
+            arguments.extend(["-f".into(), container.ffmpeg_muxer().into()]);
+        }
+        MediaOperation::Transcode { preset } => {
+            arguments.push("-i".into());
+            arguments.push(input.as_os_str().to_os_string());
+            match preset {
+                TranscodePreset::H264AacMp4 => {
+                    let video_codec = if cfg!(target_os = "android") {
+                        "h264_mediacodec"
+                    } else {
+                        "libopenh264"
+                    };
+                    arguments.extend(["-map".into(), "0:v:0?".into()]);
+                    arguments.extend(["-map".into(), "0:a:0?".into()]);
+                    arguments.extend(["-c:v".into(), video_codec.into()]);
+                    arguments.extend(["-c:a".into(), "aac".into()]);
+                    arguments.extend(["-b:a".into(), "128k".into()]);
+                    arguments.extend(["-f".into(), "mp4".into()]);
+                }
+                TranscodePreset::HevcAacMp4 => {
+                    let video_codec = if cfg!(target_os = "android") {
+                        "hevc_mediacodec"
+                    } else {
+                        "libx265"
+                    };
+                    arguments.extend(["-map".into(), "0:v:0?".into()]);
+                    arguments.extend(["-map".into(), "0:a:0?".into()]);
+                    arguments.extend(["-c:v".into(), video_codec.into()]);
+                    arguments.extend(["-c:a".into(), "aac".into()]);
+                    arguments.extend(["-b:a".into(), "128k".into()]);
+                    arguments.extend(["-f".into(), "mp4".into()]);
+                }
+                TranscodePreset::Vp9OpusWebM => {
+                    arguments.extend(["-map".into(), "0:v:0?".into()]);
+                    arguments.extend(["-map".into(), "0:a:0?".into()]);
+                    arguments.extend(["-c:v".into(), "libvpx-vp9".into()]);
+                    arguments.extend(["-b:v".into(), "0".into()]);
+                    arguments.extend(["-crf".into(), "30".into()]);
+                    arguments.extend(["-c:a".into(), "libopus".into()]);
+                    arguments.extend(["-b:a".into(), "128k".into()]);
+                    arguments.extend(["-f".into(), "webm".into()]);
+                }
+                TranscodePreset::Mp3Audio => {
+                    arguments.extend(["-map".into(), "0:a:0".into()]);
+                    arguments.push("-vn".into());
+                    arguments.extend(["-c:a".into(), "libmp3lame".into()]);
+                    arguments.extend(["-q:a".into(), "2".into()]);
+                    arguments.extend(["-f".into(), "mp3".into()]);
+                }
+                TranscodePreset::FlacAudio => {
+                    arguments.extend(["-map".into(), "0:a:0".into()]);
+                    arguments.push("-vn".into());
+                    arguments.extend(["-c:a".into(), "flac".into()]);
+                    arguments.extend(["-f".into(), "flac".into()]);
+                }
+                TranscodePreset::WavAudio => {
+                    arguments.extend(["-map".into(), "0:a:0".into()]);
+                    arguments.push("-vn".into());
+                    arguments.extend(["-c:a".into(), "pcm_s16le".into()]);
+                    arguments.extend(["-f".into(), "wav".into()]);
+                }
             }
         }
-        _ = sleep(process_timeout) => {
-            cancelled.store(true, Ordering::Relaxed);
-            let _ = worker.await;
-            Err(FfmpegError::NativeTaskTimeout)
+        MediaOperation::MuxSubtitle { container, .. } => {
+            let subtitle = subtitle.ok_or(FfmpegError::InvalidInput)?;
+            arguments.extend([
+                "-i".into(),
+                input.as_os_str().to_os_string(),
+                "-i".into(),
+                subtitle.as_os_str().to_os_string(),
+                "-map".into(),
+                "0".into(),
+                "-map".into(),
+                "1:s:0".into(),
+                "-c".into(),
+                "copy".into(),
+            ]);
+            if *container == MediaContainer::Mp4 {
+                arguments.extend(["-c:s".into(), "mov_text".into()]);
+            }
+            arguments.extend(["-f".into(), container.ffmpeg_muxer().into()]);
+        }
+        MediaOperation::Trim {
+            container,
+            start,
+            end,
+        } => {
+            if end.is_some_and(|duration| duration.is_zero()) {
+                return Err(FfmpegError::InvalidConfiguration);
+            }
+            arguments.extend(["-ss".into(), format_duration(*start).into()]);
+            arguments.extend(["-i".into(), input.as_os_str().to_os_string()]);
+            if let Some(duration) = end {
+                arguments.extend(["-t".into(), format_duration(*duration).into()]);
+            }
+            arguments.extend(["-map".into(), "0".into()]);
+            arguments.extend(["-c".into(), "copy".into()]);
+            arguments.extend(["-f".into(), container.ffmpeg_muxer().into()]);
+        }
+        MediaOperation::ExtractThumbnail { seek } => {
+            if let Some(seek) = seek {
+                arguments.extend(["-ss".into(), format_duration(*seek).into()]);
+            }
+            arguments.extend([
+                "-i".into(),
+                input.as_os_str().to_os_string(),
+                "-map".into(),
+                "0:v:0".into(),
+                "-frames:v".into(),
+                "1".into(),
+            ]);
+        }
+    }
+    if let Some(metadata) = metadata {
+        append_metadata_arguments(&mut arguments, metadata);
+    }
+    arguments.push(output.as_os_str().to_os_string());
+    Ok(arguments)
+}
+
+fn base_arguments() -> Vec<OsString> {
+    vec![
+        "-hide_banner".into(),
+        "-nostdin".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-n".into(),
+    ]
+}
+
+fn append_metadata_arguments(arguments: &mut Vec<OsString>, metadata: &MetadataOverride) {
+    let mut entries = Vec::new();
+    if let Some(title) = &metadata.title {
+        entries.push(("title", title.clone()));
+    }
+    if let Some(artist) = &metadata.artist {
+        entries.push(("artist", artist.clone()));
+    }
+    if let Some(album) = &metadata.album {
+        entries.push(("album", album.clone()));
+    }
+    if let Some(year) = metadata.year {
+        entries.push(("date", year.to_string()));
+    }
+    if let Some(comment) = &metadata.comment {
+        entries.push(("comment", comment.clone()));
+    }
+    for (key, value) in entries {
+        arguments.extend(["-metadata".into(), format!("{key}={value}").into()]);
+    }
+}
+
+fn format_duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let nanos = duration.subsec_nanos();
+    if nanos == 0 {
+        seconds.to_string()
+    } else {
+        format!("{seconds}.{nanos:09}")
+            .trim_end_matches('0')
+            .to_owned()
+    }
+}
+
+fn muxer_from_path(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "mp4" | "m4a" => Some("mp4"),
+        "mkv" => Some("matroska"),
+        _ => None,
+    }
+}
+
+fn temporary_output_path(destination: &Path) -> PathBuf {
+    let mut name = OsString::from(".fetchx-");
+    name.push(Uuid::new_v4().to_string());
+    if let Some(extension) = destination.extension() {
+        name.push(".");
+        name.push(extension);
+    }
+    destination
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(name)
+}
+
+fn default_executable_name(name: &str) -> &'static str {
+    if cfg!(windows) {
+        match name {
+            "ffmpeg" => "ffmpeg.exe",
+            _ => "ffprobe.exe",
+        }
+    } else {
+        match name {
+            "ffmpeg" => "ffmpeg",
+            _ => "ffprobe",
         }
     }
 }
 
-async fn wait_for_native_cancellation(
-    cancellation: &mut watch::Receiver<bool>,
-) -> Result<(), FfmpegError> {
+fn sibling_probe_executable(ffmpeg: &Path) -> Option<PathBuf> {
+    let parent = ffmpeg.parent()?;
+    let extension = ffmpeg.extension();
+    let is_ffmpeg_name = ffmpeg
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("ffmpeg"));
+    if !is_ffmpeg_name || parent.as_os_str().is_empty() {
+        return None;
+    }
+    let probe_name = if extension.is_some() {
+        OsString::from("ffprobe.exe")
+    } else {
+        OsString::from("ffprobe")
+    };
+    let candidate = parent.join(probe_name);
+    candidate.is_file().then_some(candidate)
+}
+
+async fn run_process(
+    executable: &Path,
+    tool: &'static str,
+    arguments: Vec<OsString>,
+    process_timeout: Duration,
+    mut cancellation: watch::Receiver<bool>,
+    options: ProcessOptions<'_>,
+) -> Result<ProcessOutput, FfmpegError> {
+    if *cancellation.borrow_and_update() {
+        return Err(FfmpegError::Cancelled);
+    }
+
+    let mut command = Command::new(executable);
+    command
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(if options.stdout_limit == 0 {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(library_directory) = options.library_directory {
+        let variable = if cfg!(windows) {
+            "PATH"
+        } else if cfg!(target_os = "macos") {
+            "DYLD_LIBRARY_PATH"
+        } else {
+            "LD_LIBRARY_PATH"
+        };
+        let mut paths = vec![library_directory.to_path_buf()];
+        if let Some(existing) = std::env::var_os(variable) {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        let library_path =
+            std::env::join_paths(paths).map_err(|error| FfmpegError::ProcessStart {
+                tool,
+                message: error.to_string(),
+            })?;
+        command.env(variable, library_path);
+    }
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            FfmpegError::ExecutableNotFound(tool)
+        } else {
+            FfmpegError::ProcessStart {
+                tool,
+                message: error.to_string(),
+            }
+        }
+    })?;
+    let stdout_reader = child
+        .stdout
+        .take()
+        .map(|stdout| tokio::spawn(read_capped(stdout, options.stdout_limit)));
+    let stderr_reader = child
+        .stderr
+        .take()
+        .map(|stderr| tokio::spawn(read_capped(stderr, MAX_PROCESS_DIAGNOSTIC_BYTES)));
+    let deadline = Instant::now() + process_timeout;
+    let mut cancellation_open = true;
+    let status = loop {
+        if let Some((path, maximum)) = options.output_limit {
+            match tokio::fs::metadata(path).await {
+                Ok(metadata) if metadata.len() > maximum => {
+                    terminate_child(&mut child, tool).await?;
+                    let _ = await_reader(stdout_reader).await?;
+                    let _ = await_reader(stderr_reader).await?;
+                    return Err(FfmpegError::OutputTooLarge);
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    terminate_child(&mut child, tool).await?;
+                    return Err(FfmpegError::ProcessStart {
+                        tool,
+                        message: error.to_string(),
+                    });
+                }
+            }
+        }
+        tokio::select! {
+            status = child.wait() => {
+                break status.map_err(|error| FfmpegError::ProcessStart {
+                    tool,
+                    message: error.to_string(),
+                })?;
+            }
+            changed = cancellation.changed(), if cancellation_open => {
+                match changed {
+                    Ok(()) if *cancellation.borrow_and_update() => {
+                        terminate_child(&mut child, tool).await?;
+                        let _ = await_reader(stdout_reader).await?;
+                        let _ = await_reader(stderr_reader).await?;
+                        return Err(FfmpegError::Cancelled);
+                    }
+                    Ok(()) => {}
+                    Err(_) => cancellation_open = false,
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                terminate_child(&mut child, tool).await?;
+                let _ = await_reader(stdout_reader).await?;
+                let _ = await_reader(stderr_reader).await?;
+                return Err(FfmpegError::TaskTimeout);
+            }
+            _ = sleep(Duration::from_millis(100)) => {}
+        }
+    };
+    let stdout = await_reader(stdout_reader).await?;
+    let stderr = await_reader(stderr_reader).await?;
+    Ok(ProcessOutput {
+        status,
+        stdout: stdout.bytes,
+        stdout_truncated: stdout.truncated,
+        stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
+    })
+}
+
+struct CappedBytes {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+async fn read_capped<R>(mut reader: R, maximum: usize) -> io::Result<CappedBytes>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut bytes = Vec::with_capacity(maximum.min(8192));
+    let mut buffer = [0_u8; 8192];
+    let mut truncated = false;
     loop {
-        if *cancellation.borrow_and_update() {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        let remaining = maximum.saturating_sub(bytes.len());
+        let kept = read.min(remaining);
+        bytes.extend_from_slice(&buffer[..kept]);
+        truncated |= kept < read;
+    }
+    Ok(CappedBytes { bytes, truncated })
+}
+
+async fn await_reader(
+    reader: Option<tokio::task::JoinHandle<io::Result<CappedBytes>>>,
+) -> Result<CappedBytes, FfmpegError> {
+    match reader {
+        Some(reader) => reader
+            .await
+            .map_err(|_| FfmpegError::TaskFailed)?
+            .map_err(|error| FfmpegError::ProcessStart {
+                tool: "FFmpeg output reader",
+                message: error.to_string(),
+            }),
+        None => Ok(CappedBytes {
+            bytes: Vec::new(),
+            truncated: false,
+        }),
+    }
+}
+
+async fn terminate_child(child: &mut Child, tool: &'static str) -> Result<(), FfmpegError> {
+    if child
+        .try_wait()
+        .map_err(|error| FfmpegError::ProcessStart {
+            tool,
+            message: error.to_string(),
+        })?
+        .is_some()
+    {
+        return Ok(());
+    }
+    if let Err(error) = child.start_kill() {
+        if child
+            .try_wait()
+            .map_err(|wait_error| FfmpegError::ProcessStart {
+                tool,
+                message: wait_error.to_string(),
+            })?
+            .is_some()
+        {
             return Ok(());
         }
-        cancellation
-            .changed()
-            .await
-            .map_err(|_| FfmpegError::NativeTaskFailed)?;
+        return Err(FfmpegError::ProcessStart {
+            tool,
+            message: error.to_string(),
+        });
     }
+    child
+        .wait()
+        .await
+        .map(|_| ())
+        .map_err(|error| FfmpegError::ProcessStart {
+            tool,
+            message: error.to_string(),
+        })
+}
+
+fn process_failed(tool: &'static str, output: ProcessOutput) -> FfmpegError {
+    let mut diagnostic = output.stderr.trim().to_owned();
+    if output.stdout_truncated {
+        diagnostic.push_str(" [output truncated]");
+    }
+    if diagnostic.is_empty() {
+        diagnostic.push_str("no diagnostic output");
+    }
+    FfmpegError::ProcessFailed {
+        tool,
+        code: output.status.code(),
+        diagnostic,
+    }
+}
+
+async fn media_info_from_probe(output: &[u8], input: &Path) -> Result<MediaInfo, FfmpegError> {
+    let value: Value =
+        serde_json::from_slice(output).map_err(|_| FfmpegError::InvalidProbeOutput)?;
+    let format = value.get("format").unwrap_or(&Value::Null);
+    let streams = value
+        .get("streams")
+        .and_then(Value::as_array)
+        .ok_or(FfmpegError::InvalidProbeOutput)?
+        .iter()
+        .map(media_stream_from_probe)
+        .collect();
+    let file_size = tokio::fs::metadata(input)
+        .await
+        .map_err(|_| FfmpegError::InvalidInput)?
+        .len();
+    Ok(MediaInfo {
+        duration: format
+            .get("duration")
+            .and_then(value_as_f64)
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok()),
+        format_name: format
+            .get("format_name")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        size_bytes: format
+            .get("size")
+            .and_then(value_as_u64)
+            .or(Some(file_size)),
+        bit_rate_bits_per_second: format.get("bit_rate").and_then(value_as_u64),
+        streams,
+    })
+}
+
+fn media_stream_from_probe(stream: &Value) -> MediaStream {
+    let kind = match stream.get("codec_type").and_then(Value::as_str) {
+        Some("video") => MediaStreamKind::Video,
+        Some("audio") => MediaStreamKind::Audio,
+        Some("subtitle") => MediaStreamKind::Subtitle,
+        Some("data") => MediaStreamKind::Data,
+        Some("attachment") => MediaStreamKind::Attachment,
+        _ => MediaStreamKind::Other,
+    };
+    MediaStream {
+        kind,
+        codec: stream
+            .get("codec_name")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        width: stream
+            .get("width")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok()),
+        height: stream
+            .get("height")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok()),
+        frame_rate: stream
+            .get("avg_frame_rate")
+            .and_then(Value::as_str)
+            .and_then(parse_frame_rate),
+        sample_rate_hz: stream
+            .get("sample_rate")
+            .and_then(value_as_u64)
+            .and_then(|value| u32::try_from(value).ok()),
+        channels: stream
+            .get("channels")
+            .and_then(Value::as_u64)
+            .and_then(|value| u16::try_from(value).ok()),
+    }
+}
+
+fn value_as_f64(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
+}
+
+fn value_as_u64(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
+}
+
+fn parse_frame_rate(value: &str) -> Option<FrameRate> {
+    let (numerator, denominator) = value.split_once('/')?;
+    let numerator = numerator.parse().ok()?;
+    let denominator = denominator.parse().ok()?;
+    (denominator > 0).then_some(FrameRate {
+        numerator,
+        denominator,
+    })
 }
 
 async fn canonical_input(path: &Path) -> Result<PathBuf, FfmpegError> {
@@ -1458,108 +1312,182 @@ fn same_path(left: &Path, right: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod native_only_tests {
+mod tests {
+    use std::process::Command;
+
     use tempfile::tempdir;
     use tokio::sync::watch;
 
     use super::*;
 
-    #[tokio::test]
-    async fn converts_subtitles_natively_and_reports_unsupported_inputs() {
-        let directory = tempdir().expect("temporary directory");
-        let processor = FfmpegProcessor::initialize(FfmpegConfig::new())
-            .await
-            .expect("native processor initialization");
-        let subtitle = directory.path().join("captions.srt");
-        let webvtt = directory.path().join("captions.vtt");
-        tokio::fs::write(&subtitle, "1\n00:00:01,000 --> 00:00:02,000\ncaption\n")
-            .await
-            .expect("write subtitle");
-        let (_cancel_sender, cancellation) = watch::channel(false);
-
-        processor
-            .process(
-                MediaProcessRequest::remux(&subtitle, &webvtt, MediaContainer::WebVtt),
-                cancellation.clone(),
-            )
-            .await
-            .expect("native subtitle conversion");
-        assert_eq!(
-            tokio::fs::read_to_string(&webvtt)
-                .await
-                .expect("read WebVTT"),
-            "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\ncaption\n\n"
-        );
-
-        let unsupported = directory.path().join("unknown.mp4");
-        tokio::fs::write(&unsupported, b"not a supported media file")
-            .await
-            .expect("write unsupported media");
-        assert!(matches!(
-            processor.probe(&unsupported, cancellation).await,
-            Err(FfmpegError::NativeUnsupported)
-        ));
-    }
-
-    #[tokio::test]
-    async fn audio_video_merge_accepts_a_directory_as_the_output_parent() {
-        let directory = tempdir().expect("temporary directory");
-        let video = directory.path().join("video.mp4");
-        let audio = directory.path().join("audio.webm");
-        let output = directory.path().join("merged.mkv");
-        tokio::fs::write(&video, b"unsupported video")
-            .await
-            .expect("write video input");
-        tokio::fs::write(&audio, b"unsupported audio")
-            .await
-            .expect("write audio input");
-        let processor = FfmpegProcessor::initialize(FfmpegConfig::new())
-            .await
-            .expect("native processor initialization");
-        let (_cancel_sender, cancellation) = watch::channel(false);
-
-        assert!(matches!(
-            processor
-                .merge_audio_video(&video, &audio, &output, cancellation)
-                .await,
-            Err(FfmpegError::NativeUnsupported)
-        ));
-    }
-
-    #[tokio::test]
-    async fn transcodes_audio_to_wav_through_the_shared_processor() {
-        let directory = tempdir().expect("temporary directory");
-        let input = directory.path().join("input.wav");
-        let output = directory.path().join("output.wav");
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: 44_100,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
+    fn generate_fixture(arguments: &[&str]) {
+        let ffmpeg = default_executable_name("ffmpeg");
+        let Ok(output) = Command::new(ffmpeg).arg("-version").output() else {
+            return;
         };
-        let mut writer = hound::WavWriter::create(&input, spec).expect("create input WAV");
-        writer.write_sample(12_345_i16).expect("write input sample");
-        writer.finalize().expect("finalize input WAV");
-        let processor = FfmpegProcessor::initialize(FfmpegConfig::new())
-            .await
-            .expect("native processor initialization");
-        let (_cancel_sender, cancellation) = watch::channel(false);
-
-        processor
-            .process(
-                MediaProcessRequest::transcode(&input, &output, TranscodePreset::WavAudio),
-                cancellation,
-            )
-            .await
-            .expect("native audio-to-WAV conversion");
-        let mut reader = hound::WavReader::open(output).expect("read output WAV");
-        assert_eq!(
-            reader
-                .samples::<i16>()
-                .next()
-                .expect("read output sample")
-                .expect("valid output sample"),
-            12_345
+        if !output.status.success() {
+            return;
+        }
+        let output = Command::new(ffmpeg)
+            .args(arguments)
+            .output()
+            .expect("FFmpeg must be installed for media integration tests");
+        assert!(
+            output.status.success(),
+            "fixture generation failed: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[tokio::test]
+    async fn real_ffmpeg_merges_streams_and_enforces_output_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ffmpeg = default_executable_name("ffmpeg");
+        let ffprobe = default_executable_name("ffprobe");
+        let ffmpeg_available = Command::new(ffmpeg)
+            .arg("-version")
+            .output()
+            .is_ok_and(|output| output.status.success());
+        let ffprobe_available = Command::new(ffprobe)
+            .arg("-version")
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !ffmpeg_available || !ffprobe_available {
+            return Ok(());
+        }
+        let directory = tempdir()?;
+        let video = directory.path().join("video.mp4");
+        let audio = directory.path().join("audio.m4a");
+        let output = directory.path().join("merged.mkv");
+        generate_fixture(&[
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=0.4",
+            "-an",
+            "-c:v",
+            "mpeg4",
+            video.to_str().ok_or("non-UTF8 fixture path")?,
+        ]);
+        generate_fixture(&[
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=0.4",
+            "-vn",
+            "-c:a",
+            "aac",
+            audio.to_str().ok_or("non-UTF8 fixture path")?,
+        ]);
+
+        let processor = FfmpegProcessor::initialize(FfmpegConfig::new()).await?;
+        let (_cancel_sender, cancellation) = watch::channel(false);
+        let video_info = processor.probe(&video, cancellation.clone()).await?;
+        assert!(
+            video_info
+                .streams
+                .iter()
+                .any(|stream| stream.kind == MediaStreamKind::Video)
+        );
+        let audio_info = processor.probe(&audio, cancellation.clone()).await?;
+        assert!(
+            audio_info
+                .streams
+                .iter()
+                .any(|stream| stream.kind == MediaStreamKind::Audio)
+        );
+
+        let merged = processor
+            .merge_audio_video(&video, &audio, &output, cancellation.clone())
+            .await?;
+        assert_eq!(merged.destination, output);
+        assert!(merged.size_bytes > 0);
+        let merged_info = processor.probe(&output, cancellation.clone()).await?;
+        assert!(
+            merged_info
+                .streams
+                .iter()
+                .any(|stream| stream.kind == MediaStreamKind::Video)
+        );
+        assert!(
+            merged_info
+                .streams
+                .iter()
+                .any(|stream| stream.kind == MediaStreamKind::Audio)
+        );
+
+        let limited_output = directory.path().join("limited.mkv");
+        let limited =
+            FfmpegProcessor::initialize(FfmpegConfig::new().with_max_output_bytes(1)).await?;
+        assert!(matches!(
+            limited
+                .merge_audio_video(&video, &audio, &limited_output, cancellation)
+                .await,
+            Err(FfmpegError::OutputTooLarge)
+        ));
+        assert!(!tokio::fs::try_exists(limited_output).await?);
+        Ok(())
+    }
+
+    #[test]
+    fn ffmpeg_arguments_keep_paths_as_individual_arguments() {
+        let input = PathBuf::from("file with spaces.mp4");
+        let output = PathBuf::from("output with spaces.mkv");
+        let args = build_process_arguments(
+            &input,
+            &output,
+            &MediaOperation::Remux {
+                container: MediaContainer::Matroska,
+            },
+            None,
+            None,
+        )
+        .expect("arguments");
+        assert!(args.contains(&input.into_os_string()));
+        assert!(args.contains(&output.into_os_string()));
+        assert!(!args.iter().any(|arg| arg.to_string_lossy().contains('"')));
+    }
+
+    #[test]
+    fn h264_and_hevc_presets_request_actual_video_encoding() {
+        for (preset, expected_codec) in [
+            (
+                TranscodePreset::H264AacMp4,
+                if cfg!(target_os = "android") {
+                    "h264_mediacodec"
+                } else {
+                    "libopenh264"
+                },
+            ),
+            (
+                TranscodePreset::HevcAacMp4,
+                if cfg!(target_os = "android") {
+                    "hevc_mediacodec"
+                } else {
+                    "libx265"
+                },
+            ),
+        ] {
+            let args = build_process_arguments(
+                Path::new("input.mp4"),
+                Path::new("output.mp4"),
+                &MediaOperation::Transcode { preset },
+                None,
+                None,
+            )
+            .expect("transcode arguments");
+            let codec_index = args
+                .iter()
+                .position(|argument| argument == "-c:v")
+                .expect("video codec option");
+            assert_eq!(args[codec_index + 1], expected_codec);
+            assert!(!args.iter().any(|argument| argument == "copy"));
+        }
     }
 }

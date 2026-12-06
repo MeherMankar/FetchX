@@ -28,7 +28,8 @@
     "active": true,
     "targets": ["nsis", "msi", "deb", "appimage", "dmg"],
     "resources": {
-      "../../../target/release/fetchx-native-host*": "engines/"
+      "../../../target/release/fetchx-native-host*": "engines/",
+      "engines": "engines/"
     },
     "icon": [
       "icons/icon.png",

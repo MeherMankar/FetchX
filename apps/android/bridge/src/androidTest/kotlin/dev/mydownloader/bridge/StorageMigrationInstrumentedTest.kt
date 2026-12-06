@@ -39,6 +39,9 @@ class StorageMigrationInstrumentedTest {
             downloadsDir = downloads.absolutePath,
             runtimeDir = runtime.absolutePath,
             ytDlpExecutablePath = null,
+            ffmpegExecutablePath = null,
+            ffprobeExecutablePath = null,
+            ffmpegLibraryDirectory = null,
         )
         val expectedId: String
         val service = DownloadService(config, null)

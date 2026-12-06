@@ -629,6 +629,7 @@ mod tests {
             downloads_dir: directory.path().join("downloads"),
             runtime_dir: directory.path().join("runtime"),
             bundled_engines_dir: None,
+            ffmpeg_config: Default::default(),
             defer_queued_on_start: true,
         })
         .await?;
@@ -661,6 +662,7 @@ mod tests {
             downloads_dir: directory.path().join("downloads"),
             runtime_dir: directory.path().join("runtime"),
             bundled_engines_dir: None,
+            ffmpeg_config: Default::default(),
             defer_queued_on_start: true,
         })
         .await?;
@@ -692,6 +694,7 @@ mod tests {
             downloads_dir: directory.path().join("downloads"),
             runtime_dir: directory.path().join("runtime"),
             bundled_engines_dir: None,
+            ffmpeg_config: Default::default(),
             defer_queued_on_start: true,
         })
         .await?;
@@ -729,6 +732,7 @@ mod tests {
             downloads_dir: directory.path().join("downloads"),
             runtime_dir: directory.path().join("runtime"),
             bundled_engines_dir: None,
+            ffmpeg_config: Default::default(),
             defer_queued_on_start: false,
         })
         .await?;

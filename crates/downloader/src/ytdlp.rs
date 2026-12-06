@@ -53,6 +53,7 @@ pub struct YtDlpConfig {
     executable: Option<PathBuf>,
     version_timeout: Duration,
     version_cache_path: Option<PathBuf>,
+    ffmpeg_config: FfmpegConfig,
     pub download_subtitles: bool,
     pub subtitle_langs: Vec<String>,
 }
@@ -69,6 +70,7 @@ impl YtDlpConfig {
             executable: None,
             version_timeout: VERSION_TIMEOUT,
             version_cache_path: None,
+            ffmpeg_config: FfmpegConfig::new(),
             download_subtitles: false,
             subtitle_langs: Vec::new(),
         }
@@ -92,6 +94,11 @@ impl YtDlpConfig {
     /// The cache is advisory: unreadable or stale data always triggers validation.
     pub fn with_version_cache_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.version_cache_path = Some(path.into());
+        self
+    }
+
+    pub fn with_ffmpeg_config(mut self, config: FfmpegConfig) -> Self {
+        self.ffmpeg_config = config;
         self
     }
 }
@@ -181,13 +188,11 @@ pub enum YtDlpError {
     OutputUnavailable,
     #[error("yt-dlp left separate output files instead of a merged media file")]
     UnmergedOutput,
-    #[error("the native media processor failed while merging video and audio streams")]
+    #[error("FFmpeg failed while merging video and audio streams")]
     NativeMergeFailed,
-    #[error(
-        "this platform does not have a supported native media post-processor for the requested selection"
-    )]
+    #[error("the requested yt-dlp post-processing operation is not supported")]
     NativePostprocessingUnsupported,
-    #[error("the built-in media processor could not be initialized")]
+    #[error("the FFmpeg media processor could not be configured")]
     NativeProcessorInitialization,
     #[error("yt-dlp output destination already exists")]
     DestinationExists,
@@ -292,11 +297,14 @@ where
 {
     /// Initializes FetchX's in-process Rust yt-dlp runner.
     pub async fn initialize(repository: R, config: YtDlpConfig) -> Result<Self, YtDlpError> {
+        let runner = Arc::new(crate::NativeYtDlpProcessRunner::new(
+            config.ffmpeg_config.clone(),
+        ));
         Self::initialize_with_runner_and_executable(
             repository,
             config,
             "fetchx-native-yt-dlp-rs",
-            Arc::new(crate::NativeYtDlpProcessRunner),
+            runner,
         )
         .await
     }
@@ -330,7 +338,7 @@ where
         if version.is_empty() || version.len() > MAX_VERSION_OUTPUT_BYTES {
             return Err(YtDlpError::InvalidVersion);
         }
-        let native_media_processor = FfmpegProcessor::initialize(FfmpegConfig::new())
+        let native_media_processor = FfmpegProcessor::initialize(config.ffmpeg_config.clone())
             .await
             .map(Arc::new)
             .map_err(|_| YtDlpError::NativeProcessorInitialization)?;
@@ -1816,7 +1824,10 @@ async fn merge_output_candidates(
 fn map_native_merge_error(error: FfmpegError) -> DownloadEngineError {
     match error {
         FfmpegError::Cancelled => DownloadEngineError::Cancelled,
-        FfmpegError::NativeUnsupported => YtDlpError::UnmergedOutput.into(),
+        FfmpegError::ExecutableNotFound(_) => YtDlpError::NativeProcessorInitialization.into(),
+        FfmpegError::UnsupportedOperation | FfmpegError::InvalidProbeOutput => {
+            YtDlpError::UnmergedOutput.into()
+        }
         _ => YtDlpError::NativeMergeFailed.into(),
     }
 }
@@ -2717,9 +2728,15 @@ mod tests {
         );
         assert_eq!(
             download_failure_diagnostic_code(&map_native_merge_error(
-                FfmpegError::NativeUnsupported
+                FfmpegError::UnsupportedOperation
             )),
             "unmerged_output"
+        );
+        assert_eq!(
+            download_failure_diagnostic_code(&map_native_merge_error(
+                FfmpegError::ExecutableNotFound("ffmpeg")
+            )),
+            "native_processor_initialization"
         );
     }
 
@@ -3063,7 +3080,9 @@ mod tests {
 
         assert!(matches!(
             result,
-            Err(DownloadEngineError::YtDlp(YtDlpError::UnmergedOutput))
+            Err(DownloadEngineError::YtDlp(
+                YtDlpError::UnmergedOutput | YtDlpError::NativeProcessorInitialization
+            ))
         ));
         assert!(!directory.path().join(MERGED_OUTPUT_MKV_NAME).exists());
         Ok(())

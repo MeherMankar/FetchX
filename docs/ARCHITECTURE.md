@@ -326,8 +326,8 @@ normal CI does not require a system aria2 installation.
 desktop, and CLI apps. Persisted executable paths are not used by app initialization.
 The native runner validates HTTP/HTTPS URLs without embedded credentials,
 selects formats, downloads with progress and cancellation, and hands supported stream
-merges and MP3 conversion to FetchX's native media processors. Unsupported
-post-processing returns an error instead of invoking FFmpeg. The native runner does
+merges and MP3 conversion to the shared real-FFmpeg media processor. Unsupported
+post-processing returns an error instead of selecting a native media alternative. The native runner does
 not use browser cookies or arbitrary user options, and reports a fixed one-connection
 demand to Queue Manager rather than claiming control over its internal networking.
 
@@ -349,13 +349,15 @@ native work, while the service does not map CPU work onto the queue's HTTP conne
 budget. The application should own and reuse a single configured processor rather than
 create processors per job.
 
-The processor uses FetchX's native Rust MP4, OxideAV, Symphonia, and audio codec paths.
-It does not bundle, link, discover, install, or launch upstream FFmpeg/ffprobe. Android
-uses the native yt-dlp engine; SponsorBlock, subtitle post-processing, and metadata
-embedding are not exposed because they are unsupported by the current native
-integration. The service enforces cancellation and output-size bounds and publishes
-output without overwriting an existing destination. Broad video transcoding is not
-implemented.
+The processor launches upstream FFmpeg and FFprobe as structured subprocesses. It
+resolves `FETCHX_FFMPEG_PATH` and `FETCHX_FFPROBE_PATH`, explicit application
+configuration, and platform executable conventions. Desktop bundles may place upstream
+executables and their shared libraries under `apps/desktop/src-tauri/engines/`; otherwise
+the system PATH or the two environment variables can select installed FFmpeg tools.
+Android packages real executable binaries and their shared libraries under
+`jniLibs`; CLI and Linux/server deployments use configured executables or PATH.
+The service enforces cancellation, timeouts, output-size limits, and no-overwrite
+publication.
 
 The low-level `media-pipeline` crate currently recognizes Y4M and exposes PCM/ADPCM
 decoder types, but those implementations are not available: factory/decode calls
@@ -366,7 +368,7 @@ Desktop media tools can remux one completed download or merge the first video st
 from one completed media download with the first audio stream from another. The merge
 command validates both stored download records and paths before invoking the shared
 processor; outputs are written beside the video source with a unique, non-overwriting
-name. These are native FetchX capabilities, not a Motrix JavaScript plugin runtime.
+name. These are real-FFmpeg capabilities exposed through FetchX, not a Motrix JavaScript plugin runtime.
 
 The shared core also provides configurable filename templates, bounded archive-link
 discovery from HTML pages, and a Wikimedia Commons file-page resolver for direct HTTP

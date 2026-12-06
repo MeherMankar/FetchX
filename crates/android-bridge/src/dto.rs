@@ -5,6 +5,9 @@ pub struct CoreConfig {
     pub downloads_dir: String,
     pub runtime_dir: String,
     pub yt_dlp_executable_path: Option<String>,
+    pub ffmpeg_executable_path: Option<String>,
+    pub ffprobe_executable_path: Option<String>,
+    pub ffmpeg_library_directory: Option<String>,
 }
 
 /// Mirrors `DownloadStatus` across the FFI boundary.

@@ -1,4 +1,5 @@
 /target/
+/.tmp/ffmpeg-android-maker/
 /.cargo-local/
 /crates/remote-protocol/target/
 /apps/desktop/src-tauri/gen/

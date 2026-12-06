@@ -16,6 +16,9 @@ dictionary CoreConfig {
     string downloads_dir;
     string runtime_dir;
     string? yt_dlp_executable_path;
+    string? ffmpeg_executable_path;
+    string? ffprobe_executable_path;
+    string? ffmpeg_library_directory;
 };
 
 callback interface YtDlpRuntime {

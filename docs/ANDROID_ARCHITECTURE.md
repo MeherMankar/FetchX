@@ -221,11 +221,10 @@ Dispatcher runs the matching native engine (HTTP/HLS, yt-dlp, torrent, FTP/FTPS/
 The browser asks the in-process Rust yt-dlp engine for available formats before adding
 a media download. The selected format ID is persisted with the queued source. Adaptive
 video-only formats are paired with the best available audio track and merged by
-FetchX's native media processors when supported. Android uses the in-process native
+FetchX's real-FFmpeg media processor when supported. Android uses the in-process native
 Rust yt-dlp engine without a Python compatibility runtime. SponsorBlock, subtitle
-post-processing, and metadata embedding are not currently exposed because the native
-integration does not support them. Unsupported native post-processing fails
-explicitly, and the native path does not launch FFmpeg.
+post-processing, and metadata embedding remain separate opt-in capabilities. Unsupported
+post-processing fails explicitly.
 
 Format discovery also returns yt-dlp's video title and extractor/platform metadata.
 The Android browser uses these with the selected quality label to name downloads
@@ -438,6 +437,22 @@ available for manually supplied libraries.
   about missing `jniLibs` source sets.
 
 ### One-Shot Build Script
+
+For real FFmpeg/FFprobe Android binaries, build `Javernaut/ffmpeg-android-maker`
+at pinned revision `dd72b161ae5c759fd25a5cab971a3ff710f0bdba` and stage the
+ABI-specific `libfetchx_ffmpeg.so`, `libfetchx_ffprobe.so`, and FFmpeg shared
+libraries under `apps/android/app/src/main/jniLibs`:
+
+```bash
+ANDROID_SDK_HOME=/opt/android-sdk \
+ANDROID_NDK_HOME=/opt/android-ndk \
+ANDROID_FFMPEG_ABIS=arm64-v8a,x86_64 \
+bash ./scripts/build-android-ffmpeg.sh
+```
+
+The builder is MIT-licensed. Its default FFmpeg build is LGPL-licensed; each
+enabled external codec library retains its own license and must be reviewed
+before distribution. The pinned build currently enables LAME, Opus, and VP9.
 
 `scripts/build-android-native.ps1` remains available for manually building and
 copying Rust libraries into the source `jniLibs` directory:

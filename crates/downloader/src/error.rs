@@ -225,7 +225,8 @@ impl DownloadEngineError {
             ),
             Self::YtDlp(YtDlpError::NativeProcessorInitialization) => (
                 DownloadErrorCode::Engine,
-                "Media processing is unavailable. Restart FetchX and try again.".to_owned(),
+                "FFmpeg or FFprobe is unavailable. Install the media tools or configure their paths, then retry."
+                    .to_owned(),
             ),
             Self::YtDlp(_) => (
                 DownloadErrorCode::Engine,

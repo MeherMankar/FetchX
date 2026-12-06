@@ -305,6 +305,7 @@ fn service_config(root: &Path) -> CoreServicesConfig {
         downloads_dir: root.join("downloads"),
         runtime_dir: root.join("runtime"),
         bundled_engines_dir: None,
+        ffmpeg_config: Default::default(),
         defer_queued_on_start: false,
     }
 }

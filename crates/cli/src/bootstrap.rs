@@ -80,6 +80,7 @@ async fn start_with_queue_mode(
         downloads_dir: downloads_dir(),
         runtime_dir: data_dir.join("runtime"),
         bundled_engines_dir: None,
+        ffmpeg_config: Default::default(),
         defer_queued_on_start,
     })
     .await
@@ -118,6 +119,7 @@ mod tests {
             downloads_dir: root.path().join("downloads"),
             runtime_dir: root.path().join("runtime"),
             bundled_engines_dir: None,
+            ffmpeg_config: Default::default(),
             defer_queued_on_start: true,
         })
         .await?;
@@ -155,6 +157,7 @@ mod tests {
             downloads_dir: root.path().join("downloads"),
             runtime_dir: root.path().join("runtime"),
             bundled_engines_dir: None,
+            ffmpeg_config: Default::default(),
             defer_queued_on_start: true,
         })
         .await?;

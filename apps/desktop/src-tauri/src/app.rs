@@ -1,6 +1,7 @@
 use std::sync::{Arc, atomic::Ordering};
 
 use fetchx_core_services::{CoreServices, CoreServicesConfig};
+use fetchx_downloader::FfmpegConfig;
 use fetchx_queue::{DownloadEvent, DownloadEventBus};
 use tauri::{Emitter, Manager, RunEvent};
 use tauri_plugin_notification::NotificationExt;
@@ -29,11 +30,33 @@ impl AppState {
             .parent()
             .map(|p| p.join("runtime"))
             .unwrap_or_else(|| std::env::temp_dir().join("fetchx-runtime"));
+        let ffmpeg_name = if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        };
+        let ffprobe_name = if cfg!(windows) {
+            "ffprobe.exe"
+        } else {
+            "ffprobe"
+        };
+        let bundled_ffmpeg = bundled_engines_dir.join(ffmpeg_name);
+        let bundled_ffprobe = bundled_engines_dir.join(ffprobe_name);
+        let mut ffmpeg_config = FfmpegConfig::new();
+        if bundled_ffmpeg.is_file() {
+            ffmpeg_config = ffmpeg_config
+                .with_ffmpeg_executable(&bundled_ffmpeg)
+                .with_library_directory(&bundled_engines_dir);
+        }
+        if bundled_ffprobe.is_file() {
+            ffmpeg_config = ffmpeg_config.with_ffprobe_executable(&bundled_ffprobe);
+        }
         let services = CoreServices::start(CoreServicesConfig {
             database_path,
             downloads_dir,
             runtime_dir,
             bundled_engines_dir: Some(bundled_engines_dir),
+            ffmpeg_config,
             defer_queued_on_start: false,
         })
         .await?;
@@ -1276,7 +1299,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 paths.downloads_dir,
                 paths.bundled_engines_dir.clone(),
             ))?;
-            if !app.manage(MediaProcessingManager::default()) {
+            let ffmpeg_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+            let ffprobe_name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+            let bundled_ffmpeg = paths.bundled_engines_dir.join(ffmpeg_name);
+            let bundled_ffprobe = paths.bundled_engines_dir.join(ffprobe_name);
+            let mut ffmpeg_config = FfmpegConfig::new();
+            if bundled_ffmpeg.is_file() {
+                ffmpeg_config = ffmpeg_config
+                    .with_ffmpeg_executable(&bundled_ffmpeg)
+                    .with_library_directory(&paths.bundled_engines_dir);
+            }
+            if bundled_ffprobe.is_file() {
+                ffmpeg_config = ffmpeg_config.with_ffprobe_executable(&bundled_ffprobe);
+            }
+            if !app.manage(MediaProcessingManager::with_ffmpeg_config(ffmpeg_config)) {
                 return Err("desktop media processing manager was already initialized".into());
             }
             spawn_event_bridge(app.handle().clone(), state.repository.event_bus());

@@ -13,6 +13,7 @@ async fn duplicate_lookup_uses_persisted_downloads_and_normalized_urls()
         downloads_dir: root.path().join("downloads"),
         runtime_dir: root.path().join("runtime"),
         bundled_engines_dir: None,
+        ffmpeg_config: Default::default(),
         defer_queued_on_start: false,
     })
     .await?;

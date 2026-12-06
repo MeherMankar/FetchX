@@ -13,7 +13,7 @@ use fetchx_core_services::{
     BatchDownloadDestinationRequest, BatchDownloadError, CoreServices, CoreServicesConfig,
 };
 use fetchx_downloader::{
-    YtDlpError, YtDlpFormat, YtDlpProcessExit, YtDlpProcessRunner, YtDlpRunnerEvent,
+    FfmpegConfig, YtDlpError, YtDlpFormat, YtDlpProcessExit, YtDlpProcessRunner, YtDlpRunnerEvent,
     YtDlpRunnerFuture, parse_format_output, validate_http_source_url,
 };
 use fetchx_models::{
@@ -285,11 +285,28 @@ impl DownloadService {
             .map_err(|e| MobileApiError::Runtime(format!("failed to build Tokio runtime: {e}")))?;
 
         let runtime_dir = PathBuf::from(&config.runtime_dir);
+        let ffmpeg_config = match (
+            config.ffmpeg_executable_path.as_deref(),
+            config.ffprobe_executable_path.as_deref(),
+            config.ffmpeg_library_directory.as_deref(),
+        ) {
+            (Some(ffmpeg), ffprobe, Some(library_directory)) => {
+                let mut ffmpeg_config = FfmpegConfig::new()
+                    .with_ffmpeg_executable(ffmpeg)
+                    .with_library_directory(library_directory);
+                if let Some(ffprobe) = ffprobe {
+                    ffmpeg_config = ffmpeg_config.with_ffprobe_executable(ffprobe);
+                }
+                ffmpeg_config
+            }
+            _ => FfmpegConfig::new(),
+        };
         let core_config = CoreServicesConfig {
             database_path: PathBuf::from(&config.database_path),
             downloads_dir: PathBuf::from(&config.downloads_dir),
             runtime_dir: PathBuf::from(&config.runtime_dir),
             bundled_engines_dir: None,
+            ffmpeg_config,
             defer_queued_on_start: false,
         };
         let ytdlp_runner = yt_dlp_runtime.map(|runtime| {
@@ -1732,6 +1749,9 @@ mod tests {
             downloads_dir: dir.path().join("downloads").to_string_lossy().into_owned(),
             runtime_dir: dir.path().join("runtime").to_string_lossy().into_owned(),
             yt_dlp_executable_path: None,
+            ffmpeg_executable_path: None,
+            ffprobe_executable_path: None,
+            ffmpeg_library_directory: None,
         };
         (config, dir)
     }

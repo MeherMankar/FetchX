@@ -82,11 +82,22 @@ object BridgeInitializer {
             val runtimeDir = File(dataDir, "runtime")
             runtimeDir.mkdirs()
 
+            val nativeLibraryDirectory = context.applicationInfo.nativeLibraryDir
+            val packagedFfmpeg = File(nativeLibraryDirectory, "libfetchx_ffmpeg.so")
+            val packagedFfprobe = File(nativeLibraryDirectory, "libfetchx_ffprobe.so")
+            val ffmpegExecutablePath =
+                packagedFfmpeg.takeIf { it.isFile }?.absolutePath
+            val ffprobeExecutablePath =
+                packagedFfprobe.takeIf { it.isFile }?.absolutePath
+
             val config = CoreConfig(
                 databasePath = File(dataDir, "fetchx.db").absolutePath,
                 downloadsDir = dlDir.absolutePath,
                 runtimeDir = runtimeDir.absolutePath,
                 ytDlpExecutablePath = null,
+                ffmpegExecutablePath = ffmpegExecutablePath,
+                ffprobeExecutablePath = ffprobeExecutablePath,
+                ffmpegLibraryDirectory = nativeLibraryDirectory,
             )
 
             try {

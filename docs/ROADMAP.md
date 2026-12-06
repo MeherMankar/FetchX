@@ -284,11 +284,10 @@ provider parity or a blanket Android executable-bundling requirement.
 
 **Platform Coverage:** SHARED CORE + PLATFORM ADAPTER
 The historical external-FFmpeg description does not define the current
-operation coverage. Native media processing is implemented in the shared
-downloader crate, including Android native targets; validate supported formats
-and any helper requirements per operation instead of treating a bundled
-`ffmpeg.exe` as a universal requirement. See
-[native media processors](../crates/downloader/src/native_media.rs).
+operation coverage. Real FFmpeg/FFprobe are invoked as bounded subprocesses from the shared
+downloader crate, including Android native targets. Platform builds must package matching
+executables/shared libraries and codec support; bundle provenance and licensing must be
+documented. See [FFmpeg processor](../crates/downloader/src/ffmpeg.rs).
 
 ---
 
@@ -2135,7 +2134,7 @@ restore removed runtimes.
 |-------|-----|-----------|
 | 11B | Legacy aria2 runtime is no longer active; persisted jobs are compatibility-only | Do not bundle/re-enable aria2; use the explicit native restart path where eligible |
 | 12 | Native yt-dlp coverage is incomplete and tracked by extractor family | Extend the shared extractor/fallback only with bounded, tested scope; see [native coverage ledger](research/NATIVE_YTDLP_COVERAGE.md) |
-| 13 | Historical external-FFmpeg packaging gap does not describe the current native media path | Validate supported operations per platform; bundle helpers only for a demonstrated need |
+| 13 | External FFmpeg/FFprobe need consistent packaging across supported platforms | Real subprocess backend is implemented; Android builds package binaries, desktop bundles can stage them in `engines/`, and CLI/server require PATH or explicit paths |
 | 17 | External browser extensions cannot connect to Android FetchX; in-app GeckoView bridge only | Not implemented in Phase 21I |
 | 19 | Android does not yet support plugin processes | Phase 20P+ |
 | 20D | Windows and Android download interfaces are separate presentations; Phase 20P consolidated services, not UI parity | Treat UI parity as a separately scoped UX milestone |

@@ -82,6 +82,7 @@ async fn test_core_services_extract_media_calls_registry() -> Result<(), Box<dyn
         downloads_dir: root.path().join("downloads"),
         runtime_dir: root.path().join("runtime"),
         bundled_engines_dir: None,
+        ffmpeg_config: Default::default(),
         defer_queued_on_start: false,
     };
 
@@ -161,6 +162,7 @@ async fn yt_dlp_discovery_precedes_generic_fallback_and_preserves_qualities()
         downloads_dir: root.path().join("downloads"),
         runtime_dir: root.path().join("runtime"),
         bundled_engines_dir: None,
+        ffmpeg_config: Default::default(),
         defer_queued_on_start: false,
     };
     let expected_qualities = ["360p", "480p", "720p", "1080p"];

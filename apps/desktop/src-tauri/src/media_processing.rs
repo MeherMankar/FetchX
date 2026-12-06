@@ -70,6 +70,7 @@ pub struct MediaProcessingManager {
 #[derive(Default)]
 struct MediaProcessingInner {
     processor: Mutex<Option<Arc<FfmpegProcessor>>>,
+    ffmpeg_config: FfmpegConfig,
     jobs: Mutex<HashMap<String, JobEntry>>,
     start_lock: Mutex<()>,
     closed: AtomicBool,
@@ -77,6 +78,19 @@ struct MediaProcessingInner {
 }
 
 impl MediaProcessingManager {
+    pub fn with_ffmpeg_config(config: FfmpegConfig) -> Self {
+        Self {
+            inner: Arc::new(MediaProcessingInner {
+                processor: Mutex::new(None),
+                ffmpeg_config: config,
+                jobs: Mutex::new(HashMap::new()),
+                start_lock: Mutex::new(()),
+                closed: AtomicBool::new(false),
+                idle: Notify::new(),
+            }),
+        }
+    }
+
     pub async fn cancel_all_and_wait(&self) {
         self.inner.closed.store(true, Ordering::Release);
         let _start_guard = self.inner.start_lock.lock().await;
@@ -112,10 +126,14 @@ impl MediaProcessingManager {
             return Ok(Arc::clone(processor));
         }
 
-        let processor_config = FfmpegConfig::new().with_max_concurrent_processes(1);
+        let processor_config = self
+            .inner
+            .ffmpeg_config
+            .clone()
+            .with_max_concurrent_processes(1);
         let initialized = FfmpegProcessor::initialize(processor_config)
             .await
-            .map_err(|error| format!("Could not initialize native media processing: {error}"))?;
+            .map_err(|error| format!("Could not configure FFmpeg media processing: {error}"))?;
         let initialized = Arc::new(initialized);
         *processor = Some(Arc::clone(&initialized));
         Ok(initialized)

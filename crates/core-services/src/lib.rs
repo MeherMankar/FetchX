@@ -16,6 +16,7 @@
 //!     downloads_dir: PathBuf::from("/downloads"),
 //!     runtime_dir:   PathBuf::from("/tmp/fetchx-runtime"),
 //!     bundled_engines_dir: None,
+//!     ffmpeg_config: fetchx_downloader::FfmpegConfig::new(),
 //!     defer_queued_on_start: false,
 //! };
 //! let services = CoreServices::start(config).await?;
@@ -35,11 +36,12 @@ use std::{
 };
 
 use fetchx_downloader::{
-    DirectHttpEngine, DownloadEngineError, Ed2kEngine, EngineDispatcher, FtpEngine, HlsEngine,
-    MetalinkEngine, NativeTorrentConfig as DownloaderNativeTorrentConfig, NativeTorrentEngine,
-    NativeYtDlpProcessRunner, SftpEngine, YtDlpConfig as DownloaderYtDlpConfig, YtDlpEngine,
-    YtDlpFormat, YtDlpProcessRunner, YtDlpProcessRunnerAdapter, is_dash_url, is_hls_url,
-    remove_http_multi_source_set, save_http_multi_source_set, validate_http_source_url,
+    DirectHttpEngine, DownloadEngineError, Ed2kEngine, EngineDispatcher, FfmpegConfig, FtpEngine,
+    HlsEngine, MetalinkEngine, NativeTorrentConfig as DownloaderNativeTorrentConfig,
+    NativeTorrentEngine, NativeYtDlpProcessRunner, SftpEngine,
+    YtDlpConfig as DownloaderYtDlpConfig, YtDlpEngine, YtDlpFormat, YtDlpProcessRunner,
+    YtDlpProcessRunnerAdapter, is_dash_url, is_hls_url, remove_http_multi_source_set,
+    save_http_multi_source_set, validate_http_source_url,
 };
 use fetchx_media_extractor::{
     BrightcoveExtractor, CbcExtractor, ExtractOptions as MediaExtractOptions, ExtractionError,
@@ -219,6 +221,8 @@ pub struct CoreServicesConfig {
     /// Retained for configuration compatibility; the native yt-dlp engine
     /// does not load executables from this directory.
     pub bundled_engines_dir: Option<PathBuf>,
+    /// External FFmpeg/FFprobe executable locations for media post-processing.
+    pub ffmpeg_config: FfmpegConfig,
     /// Defers persisted runnable work while a short-lived host performs a CLI
     /// operation. Long-running app and server hosts should leave this false.
     pub defer_queued_on_start: bool,
@@ -659,6 +663,7 @@ impl CoreServices {
             &cfg.runtime_dir,
             ytdlp_runner,
             Some(database.torrent_metadata()),
+            cfg.ffmpeg_config.clone(),
         )
         .await?;
 
@@ -2995,7 +3000,15 @@ impl EngineRuntime {
         config: &EngineConfig,
         runtime_dir: &std::path::Path,
     ) -> Result<Self, CoreServicesError> {
-        Self::initialize_with_ytdlp_runner(repository, config, runtime_dir, None, None).await
+        Self::initialize_with_ytdlp_runner(
+            repository,
+            config,
+            runtime_dir,
+            None,
+            None,
+            FfmpegConfig::new(),
+        )
+        .await
     }
 
     async fn initialize_with_ytdlp_runner(
@@ -3004,6 +3017,7 @@ impl EngineRuntime {
         runtime_dir: &std::path::Path,
         ytdlp_runner: Option<Arc<dyn YtDlpProcessRunner>>,
         torrent_metadata: Option<fetchx_storage::SqliteTorrentMetadataRepository>,
+        ffmpeg_config: FfmpegConfig,
     ) -> Result<Self, CoreServicesError> {
         // Build proxy_url from desktop_proxy config if set.
         let desktop_proxy = config.resource_policy.desktop_proxy.as_ref();
@@ -3040,9 +3054,15 @@ impl EngineRuntime {
         // pass it to YtDlpProcessRunnerAdapter for the media extraction registry.
         let ytdlp_runner_for_registry = ytdlp_runner
             .clone()
-            .unwrap_or_else(|| Arc::new(NativeYtDlpProcessRunner));
-        let (yt_dlp_engine, ytdlp_avail) =
-            init_ytdlp(repository.clone(), config, runtime_dir, ytdlp_runner).await;
+            .unwrap_or_else(|| Arc::new(NativeYtDlpProcessRunner::new(ffmpeg_config.clone())));
+        let (yt_dlp_engine, ytdlp_avail) = init_ytdlp(
+            repository.clone(),
+            config,
+            runtime_dir,
+            ytdlp_runner,
+            ffmpeg_config,
+        )
+        .await;
         let (native_torrent_engine, native_torrent_avail) =
             init_native_torrent(repository.clone(), config, native_torrent_metadata).await;
 
@@ -3224,11 +3244,12 @@ async fn init_ytdlp(
     config: &EngineConfig,
     runtime_dir: &std::path::Path,
     runner: Option<Arc<dyn YtDlpProcessRunner>>,
+    ffmpeg_config: FfmpegConfig,
 ) -> (Option<Arc<YtDlpEngine<CoreRepository>>>, EngineAvailability) {
     if !config.yt_dlp.enabled {
         return (None, EngineAvailability::Disabled);
     }
-    let mut ytdlp_cfg = DownloaderYtDlpConfig::new();
+    let mut ytdlp_cfg = DownloaderYtDlpConfig::new().with_ffmpeg_config(ffmpeg_config);
     if config.yt_dlp.executable_path.is_some() && runner.is_none() {
         warn!("configured yt-dlp executable is ignored; using the native Rust engine");
     }
@@ -3687,6 +3708,7 @@ mod tests {
             downloads_dir: root.join("downloads"),
             runtime_dir: root.join("runtime"),
             bundled_engines_dir: None,
+            ffmpeg_config: Default::default(),
             defer_queued_on_start: false,
         }
     }
@@ -3914,6 +3936,7 @@ mod tests {
             downloads_dir: root.join("downloads"),
             runtime_dir: root.join("runtime"),
             bundled_engines_dir: None,
+            ffmpeg_config: Default::default(),
             defer_queued_on_start: false,
         }
     }

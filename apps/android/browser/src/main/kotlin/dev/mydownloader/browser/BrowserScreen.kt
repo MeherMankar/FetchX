@@ -4668,8 +4668,8 @@ private fun BrowserUpdatesDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("FetchX version $versionName")
                 Text(
-                    "yt-dlp and native media processing are delivered with FetchX. " +
-                        "Engine bundle updates are installed as browser updates.",
+                    "yt-dlp runs in FetchX's Rust core. FFmpeg and FFprobe provide media " +
+                        "post-processing in builds that include the media tools.",
                     style = BrowserTheme.typography.bodyMedium,
                 )
             }

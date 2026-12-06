@@ -17,7 +17,7 @@ RUN cargo build --release --locked --package fetchx --bin fetchx
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update \
-    && apt-get install --no-install-recommends -y ca-certificates curl \
+    && apt-get install --no-install-recommends -y ca-certificates curl ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data/db /data/downloads /data/config/FetchX/runtime /certs \
     && chown -R 10001:10001 /data
