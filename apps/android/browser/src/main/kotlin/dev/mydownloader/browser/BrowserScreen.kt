@@ -658,6 +658,25 @@ fun BrowserScreen(
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
+
+                            // Desktop mode toggle button
+                            val isDesktopSite = activeTab?.desktopSiteEnabled == true
+                            val canToggleDesktop = activeTab?.let { tab ->
+                                tab.url.startsWith("http://") || tab.url.startsWith("https://")
+                            } == true
+                            IconButton(
+                                onClick = { viewModel.toggleDesktopSite() },
+                                enabled = canToggleDesktop,
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.DesktopWindows,
+                                    contentDescription = if (isDesktopSite) "Desktop site on" else "Desktop site off",
+                                    tint = if (isDesktopSite) browserAccentColor
+                                           else BrowserTheme.colorScheme.onSurfaceVariant.copy(alpha = if (canToggleDesktop) 1f else 0.4f),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                 }

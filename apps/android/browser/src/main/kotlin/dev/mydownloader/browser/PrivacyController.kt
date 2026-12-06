@@ -9,7 +9,7 @@ import java.net.URI
 import java.util.Locale
 
 data class PrivacySettings(
-    val geckoTrackingProtectionEnabled: Boolean = true,
+    val geckoTrackingProtectionEnabled: Boolean = false,
     val uBlockOriginEnabled: Boolean = true,
     val fingerprintingProtectionEnabled: Boolean = false, // off by default — causes significant slowdown
     val cryptominingProtectionEnabled: Boolean = true,

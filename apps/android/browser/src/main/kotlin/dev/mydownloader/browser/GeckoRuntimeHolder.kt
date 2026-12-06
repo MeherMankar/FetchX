@@ -316,6 +316,12 @@ object GeckoRuntimeHolder {
             .consoleOutput(false)
             // Enable JavaScript (JIT is on by default when JS is enabled)
             .javaScriptEnabled(true)
+            // ── Compatibility ─────────────────────────────────────────────
+            // Allow media to autoplay — streaming sites require it.
+            // Gecko pref: 0=allow all, 1=block all, 5=allow if muted.
+            .arguments(arrayOf("--pref", "media.autoplay.default=0", "--pref", "media.autoplay.allow-extension-to-override=0"))
+            // Enable remote debugging in debug builds for easier troubleshooting.
+            .remoteDebuggingEnabled(BuildConfig.DEBUG)
             // ── Security ──────────────────────────────────────────────────
             .allowInsecureConnections(privacy.allowInsecureConnections)
             .contentBlocking(
