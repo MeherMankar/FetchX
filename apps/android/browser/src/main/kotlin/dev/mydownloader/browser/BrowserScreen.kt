@@ -1298,10 +1298,32 @@ fun BrowserScreen(
             title = { Text("Choose video format") },
             text = {
                 when {
-                    uiState.isDiscoveringMediaFormats -> Text("Discovering available formats…")
+                    uiState.isDiscoveringMediaFormats -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Text("Finding available qualities and audio formats…")
+                    }
                     uiState.mediaFormatError != null -> Column {
                         Text(uiState.mediaFormatError.orEmpty())
-                        TextButton(onClick = { viewModel.requestMediaFormats(video) }) {
+                        uiState.mediaQueueError?.let { error ->
+                            Text(
+                                error,
+                                color = BrowserTheme.colorScheme.error,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                        TextButton(
+                            onClick = { viewModel.requestMediaFormats(video) },
+                            enabled = !uiState.isQueueingMedia,
+                        ) {
                             Text("Retry")
                         }
 
