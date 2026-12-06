@@ -21,11 +21,16 @@ import java.util.UUID
 
 private const val TAG = "TabManager"
 
-internal fun closeExternalResponseBody(body: InputStream?) {
+internal fun closeExternalResponseBody(
+    body: InputStream?,
+    onCloseFailure: (IOException) -> Unit = { error ->
+        Log.w(TAG, "Could not close GeckoView external response body", error)
+    },
+) {
     try {
         body?.close()
     } catch (error: IOException) {
-        Log.w(TAG, "Could not close GeckoView external response body", error)
+        onCloseFailure(error)
     }
 }
 

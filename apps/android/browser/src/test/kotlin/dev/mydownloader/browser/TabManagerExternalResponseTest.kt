@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
 import org.junit.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class TabManagerExternalResponseTest {
@@ -33,7 +34,10 @@ class TabManagerExternalResponseTest {
                 throw IOException("close failed")
             }
         }
+        var loggedError: IOException? = null
 
-        closeExternalResponseBody(body)
+        closeExternalResponseBody(body) { loggedError = it }
+
+        assertEquals("close failed", loggedError?.message)
     }
 }
