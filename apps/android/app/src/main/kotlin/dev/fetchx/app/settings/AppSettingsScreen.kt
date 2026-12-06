@@ -54,7 +54,7 @@ private val ACCENT_SWATCHES = listOf(
     0xFF9B59B6.toLong() to "Purple",
     0xFF27AE60.toLong() to "Green",
     0xFFF39C12.toLong() to "Amber",
-    0xFFE74C3C.toLong() to "Red",
+    AppPreferences.ACCENT_RED to "Red",
     0xFFFD79A8.toLong() to "Pink",
     0xFF00B894.toLong() to "Teal",
 )

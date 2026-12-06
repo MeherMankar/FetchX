@@ -10,7 +10,7 @@ const ACCENT_SWATCHES: { key: AccentKey; color: string; label: string }[] = [
   { key: "purple", color: "#9b87e0", label: "Purple" },
   { key: "green",  color: "#4cc38a", label: "Green" },
   { key: "amber",  color: "#e2a336", label: "Amber" },
-  { key: "red",    color: "#e5484d", label: "Red" },
+  { key: "red",    color: "#c98989", label: "Red" },
   { key: "pink",   color: "#e878a2", label: "Pink" },
   { key: "teal",   color: "#38c5b2", label: "Teal" },
 ];

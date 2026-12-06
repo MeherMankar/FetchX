@@ -36,9 +36,9 @@
   --green-bg:     rgba(76, 195, 138, 0.10);
   --green-border: rgba(76, 195, 138, 0.16);
 
-  --red:        #e5484d;
-  --red-bg:     rgba(229, 72, 77, 0.10);
-  --red-border: rgba(229, 72, 77, 0.18);
+  --red:        #f4a6a0;
+  --red-bg:     #3c2827;
+  --red-border: rgba(244, 166, 160, 0.24);
 
   --amber:        #e2a336;
   --amber-bg:     rgba(226, 163, 54, 0.10);
@@ -1755,7 +1755,7 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
    ============================================================ */
 
 .badge-live {
-  background: var(--red); color: #fff;
+  color: var(--red); background: var(--red-bg); border: 1px solid var(--red-border);
   border-radius: var(--radius-xs); padding: 1px 5px;
   font-size: 10px; font-weight: 600; letter-spacing: 0.03em;
   animation: rec-pulse 1.4s ease-in-out infinite;
@@ -1764,7 +1764,7 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
 @keyframes rec-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
 
 .progress-track--recording {
-  background: rgba(229, 72, 77, 0.10);
+  background: var(--red-bg);
   display: flex; align-items: center; padding: 0 8px;
   height: 6px; border-radius: 3px;
 }
@@ -2134,9 +2134,9 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
   --green: #18744b;
   --green-bg: rgba(24, 116, 75, 0.10);
   --green-border: rgba(24, 116, 75, 0.18);
-  --red: #b4232a;
-  --red-bg: rgba(180, 35, 42, 0.10);
-  --red-border: rgba(180, 35, 42, 0.18);
+  --red: #98595d;
+  --red-bg: #fdeeee;
+  --red-border: rgba(152, 89, 93, 0.22);
   --amber: #875600;
   --amber-bg: rgba(135, 86, 0, 0.10);
   --amber-border: rgba(135, 86, 0, 0.18);
@@ -2218,14 +2218,14 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
 }
 
 [data-accent="red"] {
-  --accent:               #e5484d;
-  --accent-hover:         #d03539;
-  --accent-subtle:        rgba(229, 72, 77, 0.10);
-  --accent-border:        rgba(229, 72, 77, 0.32);
-  --accent-border-muted:  rgba(229, 72, 77, 0.20);
-  --accent-border-subtle: rgba(229, 72, 77, 0.16);
-  --accent-selected:      rgba(229, 72, 77, 0.04);
-  --accent-checked:       rgba(229, 72, 77, 0.03);
+  --accent:               #c98989;
+  --accent-hover:         #b77778;
+  --accent-subtle:        rgba(201, 137, 137, 0.10);
+  --accent-border:        rgba(201, 137, 137, 0.32);
+  --accent-border-muted:  rgba(201, 137, 137, 0.20);
+  --accent-border-subtle: rgba(201, 137, 137, 0.16);
+  --accent-selected:      rgba(201, 137, 137, 0.04);
+  --accent-checked:       rgba(201, 137, 137, 0.03);
 }
 
 [data-accent="pink"] {
@@ -2308,14 +2308,14 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
 }
 
 [data-theme="light"][data-accent="red"] {
-  --accent:               #b02a2e;
-  --accent-hover:         #952226;
-  --accent-subtle:        rgba(176, 42, 46, 0.10);
-  --accent-border:        rgba(176, 42, 46, 0.32);
-  --accent-border-muted:  rgba(176, 42, 46, 0.20);
-  --accent-border-subtle: rgba(176, 42, 46, 0.16);
-  --accent-selected:      rgba(176, 42, 46, 0.04);
-  --accent-checked:       rgba(176, 42, 46, 0.03);
+  --accent:               #995b5e;
+  --accent-hover:         #844b51;
+  --accent-subtle:        rgba(153, 91, 94, 0.10);
+  --accent-border:        rgba(153, 91, 94, 0.32);
+  --accent-border-muted:  rgba(153, 91, 94, 0.20);
+  --accent-border-subtle: rgba(153, 91, 94, 0.16);
+  --accent-selected:      rgba(153, 91, 94, 0.04);
+  --accent-checked:       rgba(153, 91, 94, 0.03);
 }
 
 [data-theme="light"][data-accent="pink"] {

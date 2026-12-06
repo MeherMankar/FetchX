@@ -21,7 +21,8 @@
   --green: #86d7a0;
   --green-soft: rgba(134, 215, 160, 0.12);
   --red: #f4a6a0;
-  --red-soft: rgba(244, 166, 160, 0.12);
+  --red-soft: #3c2827;
+  --red-border: rgba(244, 166, 160, 0.24);
   --amber: #e7c785;
   --amber-soft: rgba(231, 199, 133, 0.12);
   --shadow: 0 8px 24px rgb(0 0 0 / 20%);
@@ -317,7 +318,7 @@ code { font-family: "Cascadia Code", Consolas, monospace; }
 
 .alert { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 16px; padding: 12px; border: 1px solid transparent; border-radius: 8px; font-size: 13px; line-height: 1.5; }
 .alert button { flex: 0 0 auto; padding: 0; color: inherit; background: none; border: 0; text-decoration: underline; }
-.alert-error { color: var(--red); background: var(--red-soft); border-color: var(--red); }
+.alert-error { color: var(--red); background: var(--red-soft); border-color: var(--red-border); }
 .alert-info { color: var(--text-secondary); background: var(--surface-alt); border-color: var(--border-strong); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; clip-path: inset(50%); }
 

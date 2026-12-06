@@ -1126,7 +1126,7 @@ export function DetailPanel({
                   </>
                 ) : (
                   <>
-                    <p style={{ color: "var(--color-danger, #ef4444)", fontWeight: 500 }}>
+                    <p style={{ color: "var(--color-danger, #f4a6a0)", fontWeight: 500 }}>
                       ✗ Checksum mismatch
                     </p>
                     <dl className="detail-dl">

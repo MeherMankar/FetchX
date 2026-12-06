@@ -29,6 +29,8 @@ object AppPreferences {
 
     // Accent color sentinel (means "use system default")
     const val ACCENT_DEFAULT: Long = -1L
+    internal const val ACCENT_RED: Long = 0xFFA65F6DL
+    private const val LEGACY_ACCENT_RED: Long = 0xFFE74C3CL
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
@@ -51,12 +53,17 @@ object AppPreferences {
 
     // ── Accent color ──────────────────────────────────────────────────────
 
-    fun getAccentColor(context: Context): Long =
-        prefs(context).getLong(KEY_ACCENT_COLOR_ARGB, ACCENT_DEFAULT)
+    fun getAccentColor(context: Context): Long {
+        val savedColor = prefs(context).getLong(KEY_ACCENT_COLOR_ARGB, ACCENT_DEFAULT)
+        return normalizeAccentColor(savedColor)
+    }
 
     fun setAccentColor(context: Context, argb: Long) {
         prefs(context).edit().putLong(KEY_ACCENT_COLOR_ARGB, argb).apply()
     }
+
+    internal fun normalizeAccentColor(argb: Long): Long =
+        if (argb == LEGACY_ACCENT_RED) ACCENT_RED else argb
 
     // ── Post-queue action ─────────────────────────────────────────────────
 

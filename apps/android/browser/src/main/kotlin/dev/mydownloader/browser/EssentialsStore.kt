@@ -23,7 +23,7 @@ class EssentialsStore {
         const val MAX_ITEMS = 12
 
         private val colors = listOf(
-            "#4285F4", "#7C6AF2", "#3AAE7A", "#FF4500", "#DE5833", "#1DA1F2",
+            "#4285F4", "#7C6AF2", "#3AAE7A", "#A65F6D", "#A34F54", "#1DA1F2",
         )
     }
 

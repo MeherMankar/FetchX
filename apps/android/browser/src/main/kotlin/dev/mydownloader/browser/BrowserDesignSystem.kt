@@ -491,7 +491,7 @@ private fun browserColors(darkTheme: Boolean, accent: Color): BrowserColorScheme
             surfaceVariant = Color(0xFFE7ECEE),
             onSurfaceVariant = Color(0xFF394549),
             outlineVariant = Color(0xFFC2CDD1),
-            error = Color(0xFFB94A4A),
+            error = Color(0xFF98595D),
             onError = Color.White,
             errorContainer = Color(0xFFFDEEEE),
             onErrorContainer = Color(0xFF5A1D1D),
