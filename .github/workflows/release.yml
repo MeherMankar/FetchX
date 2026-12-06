@@ -67,6 +67,8 @@ jobs:
         run: cargo check --workspace --exclude fetchx-desktop
 
       - name: cargo test
+        env:
+          RUST_MIN_STACK: 4194304
         run: cargo test --workspace --exclude fetchx-desktop
 
       - name: cargo clippy
