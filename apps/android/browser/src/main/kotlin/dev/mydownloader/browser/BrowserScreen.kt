@@ -173,7 +173,7 @@ internal fun browserLoadingActionDescription(isLoading: Boolean): String =
 @OptIn(ExperimentalMaterialApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun BrowserScreen(
-    themeSeedColor: Long = 0xFF2A6F8BL,
+    themeSeedColor: Long = 0xFF294537L,
     onThemeColorChange: (Long) -> Unit = {},
     homeRequest: Long = 0L,
     searchRequest: Long = 0L,
@@ -3199,7 +3199,7 @@ private fun ThemePickerDialog(
     onDismiss: () -> Unit,
 ) {
     val presets = listOf(
-        "Ocean" to 0xFF2A6F8BL,
+        "Forest" to 0xFF294537L,
         "Violet" to 0xFF766B96L,
         "Emerald" to 0xFF4E8063L,
         "Sunset" to 0xFFA66B4FL,

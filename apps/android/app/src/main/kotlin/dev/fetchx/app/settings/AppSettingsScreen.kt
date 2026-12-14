@@ -52,7 +52,7 @@ private val ACCENT_SWATCHES = listOf(
     0xFF87CEEB.toLong() to "Sky",
     0xFF4A90D9.toLong() to "Blue",
     0xFF9B59B6.toLong() to "Purple",
-    0xFF27AE60.toLong() to "Green",
+    0xFF294537.toLong() to "Green",
     0xFFF39C12.toLong() to "Amber",
     AppPreferences.ACCENT_RED to "Red",
     0xFFFD79A8.toLong() to "Pink",
@@ -85,6 +85,8 @@ fun AppSettingsScreen(onBack: () -> Unit) {
     var upnpEnabled by remember { mutableStateOf(AppPreferences.isUpnpEnabled(context)) }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = { Text("Settings") },

@@ -9,13 +9,18 @@
             padding: 16px;
             font-family: "SF Mono", "Menlo", "Consolas", ui-monospace, monospace;
             font-size: 12px;
-            background: #111;
-            color: #d4d4d4;
+            background: #f5f2ea;
+            color: #20352b;
         }
         h1 { font-size: 12px; font-weight: 600; margin: 0 0 12px; }
         input[type="file"] { font-family: inherit; font-size: 11px; width: 100%; }
-        #status { margin-top: 12px; font-size: 11px; color: #888; }
-        #status.err { color: #f4a6a0; }
+        #status { margin-top: 12px; font-size: 11px; color: #747d73; }
+        #status.err { color: #a24e32; }
+        @media (prefers-color-scheme: dark) {
+            body { background: #141714; color: #f1f1e9; }
+            #status { color: #929a8f; }
+            #status.err { color: #e2a18b; }
+        }
     </style>
 </head>
 <body>

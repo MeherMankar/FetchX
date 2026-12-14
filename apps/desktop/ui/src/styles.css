@@ -6,11 +6,11 @@
 
 /* ── Design tokens ──────────────────────────────────────── */
 :root {
-  /* Ink ramp — blue-grey tinted dark, matches the control-panel world */
-  --bg:        #0b0d14;
-  --surface:   #11141c;
-  --surface-2: #1a1e28;
-  --surface-3: #222736;
+  /* Warm graphite ramp with the same forest accent used across FetchX apps */
+  --bg:        #141714;
+  --surface:   #1b1f1a;
+  --surface-2: #222720;
+  --surface-3: #292e28;
 
   /* Hairlines: primary text at ~8% */
   --border:       rgba(238, 240, 245, 0.08);
@@ -18,37 +18,37 @@
 
   /* Three text roles */
   --text:   #eef0f5;
-  --text-2: #a3a9b8;
-  --text-3: #7a8296;
+  --text-2: #c9cec6;
+  --text-3: #929a8f;
 
-  /* Accent — sky blue, the instrument colour */
-  --accent:        #7ec8e3;
-  --accent-hover:  #64b8d6;
-  --accent-subtle: rgba(126, 200, 227, 0.10);
-  --accent-border: rgba(126, 200, 227, 0.32);
-  --accent-border-muted: rgba(126, 200, 227, 0.20);
-  --accent-border-subtle: rgba(126, 200, 227, 0.16);
-  --accent-selected: rgba(126, 200, 227, 0.04);
-  --accent-checked: rgba(126, 200, 227, 0.03);
+  /* Accent — sage, the shared FetchX brand colour */
+  --accent:        #9abba3;
+  --accent-hover:  #b3cbbb;
+  --accent-subtle: rgba(154, 187, 163, 0.10);
+  --accent-border: rgba(154, 187, 163, 0.32);
+  --accent-border-muted: rgba(154, 187, 163, 0.20);
+  --accent-border-subtle: rgba(154, 187, 163, 0.16);
+  --accent-selected: rgba(154, 187, 163, 0.04);
+  --accent-checked: rgba(154, 187, 163, 0.03);
 
   /* Semantic */
-  --green:        #4cc38a;
-  --green-bg:     rgba(76, 195, 138, 0.10);
-  --green-border: rgba(76, 195, 138, 0.16);
+  --green:        #9ab79f;
+  --green-bg:     rgba(154, 183, 159, 0.10);
+  --green-border: rgba(154, 183, 159, 0.18);
 
-  --red:        #f4a6a0;
-  --red-bg:     #3c2827;
-  --red-border: rgba(244, 166, 160, 0.24);
+  --red:        #e2a18b;
+  --red-bg:     #493027;
+  --red-border: rgba(226, 161, 139, 0.24);
 
-  --amber:        #e2a336;
-  --amber-bg:     rgba(226, 163, 54, 0.10);
-  --amber-border: rgba(226, 163, 54, 0.18);
+  --amber:        #d5b779;
+  --amber-bg:     rgba(213, 183, 121, 0.10);
+  --amber-border: rgba(213, 183, 121, 0.18);
 
   /* Sidebar */
-  --color-sidebar:        #10131b;
-  --color-sidebar-text:   #a3a9b8;
-  --color-sidebar-hover:  #151923;
-  --color-sidebar-active: #1a1e28;
+  --color-sidebar:        #171b17;
+  --color-sidebar-text:   #c9cec6;
+  --color-sidebar-hover:  #1d221c;
+  --color-sidebar-active: #222720;
 
   /* Layout */
   --sidebar-width:  200px;
@@ -2114,36 +2114,36 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
    ============================================================ */
 
 [data-theme="light"] {
-  --bg:        #f4f6f8;
-  --surface:   #ffffff;
-  --surface-2: #eef1f4;
-  --surface-3: #e4e8ec;
-  --text:   #1a1f24;
-  --text-2: #3d4a52;
-  --text-3: #59656d;
-  --border:       rgba(0, 0, 0, 0.08);
-  --border-light: rgba(0, 0, 0, 0.06);
-  --accent:        #17677d;
-  --accent-hover:  #14576b;
-  --accent-subtle: rgba(23, 103, 125, 0.10);
-  --accent-border: rgba(23, 103, 125, 0.32);
-  --accent-border-muted: rgba(23, 103, 125, 0.20);
-  --accent-border-subtle: rgba(23, 103, 125, 0.16);
-  --accent-selected: rgba(23, 103, 125, 0.04);
-  --accent-checked: rgba(23, 103, 125, 0.03);
-  --green: #18744b;
-  --green-bg: rgba(24, 116, 75, 0.10);
-  --green-border: rgba(24, 116, 75, 0.18);
-  --red: #98595d;
-  --red-bg: #fdeeee;
-  --red-border: rgba(152, 89, 93, 0.22);
-  --amber: #875600;
-  --amber-bg: rgba(135, 86, 0, 0.10);
-  --amber-border: rgba(135, 86, 0, 0.18);
-  --color-sidebar:        #eef1f4;
-  --color-sidebar-text:   #48555d;
-  --color-sidebar-hover:  #e5eaee;
-  --color-sidebar-active: #dce6ea;
+  --bg:        #f5f2ea;
+  --surface:   #fbfaf6;
+  --surface-2: #efebe2;
+  --surface-3: #e5e1d7;
+  --text:   #20352b;
+  --text-2: #536257;
+  --text-3: #747d73;
+  --border:       rgba(32, 53, 43, 0.12);
+  --border-light: rgba(32, 53, 43, 0.08);
+  --accent:        #294537;
+  --accent-hover:  #1e382a;
+  --accent-subtle: rgba(41, 69, 55, 0.09);
+  --accent-border: rgba(41, 69, 55, 0.30);
+  --accent-border-muted: rgba(41, 69, 55, 0.20);
+  --accent-border-subtle: rgba(41, 69, 55, 0.14);
+  --accent-selected: rgba(41, 69, 55, 0.045);
+  --accent-checked: rgba(41, 69, 55, 0.035);
+  --green: #42624e;
+  --green-bg: rgba(66, 98, 78, 0.10);
+  --green-border: rgba(66, 98, 78, 0.18);
+  --red: #a24e32;
+  --red-bg: #f5e9e3;
+  --red-border: rgba(162, 78, 50, 0.22);
+  --amber: #875b1d;
+  --amber-bg: rgba(135, 91, 29, 0.10);
+  --amber-border: rgba(135, 91, 29, 0.18);
+  --color-sidebar:        #f0eee6;
+  --color-sidebar-text:   #536257;
+  --color-sidebar-hover:  #ebe9df;
+  --color-sidebar-active: #e8ece4;
   color-scheme: light;
 }
 
@@ -2156,6 +2156,82 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
   background: transparent;
 }
 [data-theme="light"] .brand-logo { opacity: 0.9; }
+
+[data-theme="light"] .toolbar-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 19px;
+  font-weight: 500;
+}
+
+[data-theme="light"] .nav-item--active {
+  color: #294537;
+}
+
+[data-theme="light"] .button-primary {
+  color: #fff;
+  border-color: #294537;
+  background: #294537;
+}
+
+[data-theme="light"] .button-primary:not(:disabled):hover {
+  border-color: #1e382a;
+  background: #1e382a;
+}
+
+[data-theme="light"] .toolbar-command--primary {
+  color: #fff;
+  border-color: #294537;
+  background: #294537;
+}
+
+[data-theme="light"] .toolbar-command--primary:hover {
+  color: #fff;
+  border-color: #1e382a;
+  background: #1e382a;
+}
+
+[data-theme="light"] .search-input,
+[data-theme="light"] .sort-select,
+[data-theme="light"] .priority-select,
+[data-theme="light"] .schedule-input {
+  background: #fbfaf6;
+}
+
+@media (min-width: 900px) {
+  [data-theme="light"] .download-pane--downloads {
+    padding: 20px 24px;
+  }
+
+  [data-theme="light"] .download-column-header {
+    background: transparent;
+  }
+
+  [data-theme="light"] .download-list {
+    gap: 6px;
+  }
+
+  [data-theme="light"] .download-card {
+    min-height: 60px;
+    border: 1px solid var(--border-light);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+
+  [data-theme="light"] .download-card::before {
+    top: 10px;
+    bottom: 10px;
+    border-radius: 2px;
+  }
+
+  [data-theme="light"] .download-card:hover {
+    border-color: var(--border);
+    background: #fff;
+  }
+
+  [data-theme="light"] .download-card--selected {
+    border-color: var(--accent-border);
+  }
+}
 
 /* ============================================================
    Accent color presets — dark theme
@@ -2286,14 +2362,14 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
 }
 
 [data-theme="light"][data-accent="green"] {
-  --accent:               #1a7a4a;
-  --accent-hover:         #14633c;
-  --accent-subtle:        rgba(26, 122, 74, 0.10);
-  --accent-border:        rgba(26, 122, 74, 0.32);
-  --accent-border-muted:  rgba(26, 122, 74, 0.20);
-  --accent-border-subtle: rgba(26, 122, 74, 0.16);
-  --accent-selected:      rgba(26, 122, 74, 0.04);
-  --accent-checked:       rgba(26, 122, 74, 0.03);
+  --accent:               #294537;
+  --accent-hover:         #1e382a;
+  --accent-subtle:        rgba(41, 69, 55, 0.09);
+  --accent-border:        rgba(41, 69, 55, 0.30);
+  --accent-border-muted:  rgba(41, 69, 55, 0.20);
+  --accent-border-subtle: rgba(41, 69, 55, 0.14);
+  --accent-selected:      rgba(41, 69, 55, 0.045);
+  --accent-checked:       rgba(41, 69, 55, 0.035);
 }
 
 [data-theme="light"][data-accent="amber"] {

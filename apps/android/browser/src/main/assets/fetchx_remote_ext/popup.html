@@ -6,15 +6,15 @@
     <title>FetchX</title>
     <style>
       :root {
-        color-scheme: light;
-        --bg: #f4f4f4;
-        --surface: #ffffff;
-        --surface-raised: #e8e8e8;
-        --border: #c6c6c6;
-        --text: #161616;
-        --text-secondary: #525252;
-        --accent: #0f62fe;
-        --accent-hover: #0353e9;
+        color-scheme: light dark;
+        --bg: #f5f2ea;
+        --surface: #fbfaf6;
+        --surface-raised: #efebe2;
+        --border: #d8d6cc;
+        --text: #20352b;
+        --text-secondary: #536257;
+        --accent: #294537;
+        --accent-hover: #1e382a;
         --accent-ink: #ffffff;
         font-family: "IBM Plex Sans", Roboto, "Segoe UI", sans-serif;
         color: var(--text);
@@ -24,22 +24,22 @@
       @media (prefers-color-scheme: dark) {
         :root {
           color-scheme: dark;
-          --bg: #111517;
-          --surface: #191f21;
-          --surface-raised: #222a2c;
-          --border: #394447;
-          --text: #edf2f2;
-          --text-secondary: #bcc8ca;
-          --accent: #55c7f2;
-          --accent-hover: #39b2df;
-          --accent-ink: #102124;
+          --bg: #141714;
+          --surface: #1b1f1a;
+          --surface-raised: #292e28;
+          --border: #373d36;
+          --text: #f1f1e9;
+          --text-secondary: #c9cec6;
+          --accent: #9abba3;
+          --accent-hover: #b3cbbb;
+          --accent-ink: #17251c;
         }
       }
 
       * { box-sizing: border-box; }
       body { margin: 0; min-width: 280px; background: var(--bg); }
       main { display: grid; gap: 12px; padding: 20px; }
-      h1 { font-size: 20px; font-weight: 500; }
+      h1 { font: 500 20px/1.25 Georgia, "Times New Roman", serif; }
       p { color: var(--text-secondary); font-size: 14px; }
       button, input { font: inherit; }
       button {

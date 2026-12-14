@@ -231,8 +231,8 @@ export function App() {
   const [bandwidthLimitTarget, setBandwidthLimitTarget] = useState<{ id: string; filename: string; currentLimit: number | null } | null>(null);
   const [clipboardBanners, setClipboardBanners] = useState<Array<{ id: string; url: string; filename: string; timeoutId: ReturnType<typeof setTimeout> }>>([]);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; download: Download } | null>(null);
-  const [theme, setTheme] = useState(() => localStorage.getItem("fetchx_theme") ?? "dark");
-  const [accent, setAccent] = useState(() => localStorage.getItem("fetchx_accent") ?? "sky");
+  const [theme, setTheme] = useState(() => localStorage.getItem("fetchx_theme") ?? "light");
+  const [accent, setAccent] = useState(() => localStorage.getItem("fetchx_accent") ?? "green");
   const selectSection = useCallback((section: NavSection) => {
     setNavSection(section);
     setSelectedId(null);

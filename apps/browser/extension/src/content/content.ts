@@ -127,7 +127,7 @@ const WIDGET_STYLES = `
     left: 12px;
     z-index: 2147483647;
     max-width: calc(100vw - 24px);
-    color-scheme: dark;
+    color-scheme: light;
     font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   }
   *, *::before, *::after { box-sizing: border-box; }
@@ -143,15 +143,15 @@ const WIDGET_STYLES = `
     max-width: 100%;
     min-height: 26px;
     padding: 0 8px;
-    border: 1px solid rgba(237, 237, 237, 0.18);
+    border: 1px solid rgba(32, 53, 43, 0.14);
     border-radius: 999px;
-    background: rgba(25, 25, 27, 0.6);
-    color: #ededed;
+    background: rgba(251, 250, 246, 0.94);
+    color: #20352b;
     cursor: pointer;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
-    backdrop-filter: blur(14px) saturate(120%);
+    box-shadow: 0 2px 8px rgba(32, 53, 43, 0.12);
+    backdrop-filter: blur(10px) saturate(105%);
   }
-  #brand { color: #e0b354; font-size: 11px; font-weight: 600; }
+  #brand { color: #294537; font-size: 11px; font-weight: 600; }
   #trigger-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
   #dismiss {
     position: relative;
@@ -161,12 +161,12 @@ const WIDGET_STYLES = `
     height: 23px;
     place-items: center;
     padding: 0;
-    border: 1px solid rgba(237, 237, 237, 0.12);
+    border: 1px solid rgba(32, 53, 43, 0.12);
     border-radius: 50%;
-    background: rgba(25, 25, 27, 0.58);
-    color: #c6c6ca;
+    background: rgba(251, 250, 246, 0.94);
+    color: #536257;
     cursor: pointer;
-    backdrop-filter: blur(14px);
+    backdrop-filter: blur(10px);
   }
   #dismiss::before, #dismiss::after, #close-panel::before, #close-panel::after {
     position: absolute;
@@ -190,12 +190,12 @@ const WIDGET_STYLES = `
     width: min(288px, calc(100vw - 24px));
     max-height: min(320px, calc(100vh - 24px));
     overflow: hidden;
-    border: 1px solid rgba(237, 237, 237, 0.18);
+    border: 1px solid rgba(32, 53, 43, 0.14);
     border-radius: 9px;
-    background: rgba(25, 25, 27, 0.66);
-    color: #ededed;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
-    backdrop-filter: blur(16px) saturate(120%);
+    background: rgba(251, 250, 246, 0.97);
+    color: #20352b;
+    box-shadow: 0 6px 18px rgba(32, 53, 43, 0.14);
+    backdrop-filter: blur(12px) saturate(105%);
   }
   #panel[hidden] { display: none; }
   #panel[data-side="above"] { top: auto; bottom: calc(100% + 7px); }
@@ -204,11 +204,11 @@ const WIDGET_STYLES = `
     align-items: flex-start;
     gap: 8px;
     padding: 8px;
-    border-bottom: 1px solid rgba(237, 237, 237, 0.08);
+    border-bottom: 1px solid rgba(32, 53, 43, 0.08);
   }
   #heading-copy { flex: 1; min-width: 0; }
   #title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
-  #message { margin-top: 2px; color: #b7b7bc; font-size: 11px; }
+  #message { margin-top: 2px; color: #747d73; font-size: 11px; }
   #close-panel {
     position: relative;
     display: grid;
@@ -220,7 +220,7 @@ const WIDGET_STYLES = `
     border: 0;
     border-radius: 5px;
     background: transparent;
-    color: #c6c6ca;
+    color: #536257;
     cursor: pointer;
     font-size: 18px;
     line-height: 1;
@@ -229,7 +229,7 @@ const WIDGET_STYLES = `
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: 0 8px;
-    scrollbar-color: rgba(237, 237, 237, 0.22) transparent;
+    scrollbar-color: rgba(32, 53, 43, 0.2) transparent;
     scrollbar-width: thin;
   }
   .format-row {
@@ -237,12 +237,12 @@ const WIDGET_STYLES = `
     align-items: center;
     gap: 8px;
     padding: 6px 4px;
-    border-bottom: 1px solid rgba(237, 237, 237, 0.08);
+    border-bottom: 1px solid rgba(32, 53, 43, 0.08);
     border-radius: 4px;
   }
   .format-copy { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
   .quality { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
-  .detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #a3a3a8; font-size: 11px; }
+  .detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #747d73; font-size: 11px; }
   .download {
     flex: 0 0 auto;
     min-height: 28px;
@@ -250,32 +250,32 @@ const WIDGET_STYLES = `
     border: 0;
     border-radius: 4px;
     background: transparent;
-    color: #e0b354;
+    color: #294537;
     cursor: pointer;
     font-size: 11px;
   }
   .download:disabled { opacity: 0.55; cursor: wait; }
-  #panel-footer { padding: 8px; border-top: 1px solid rgba(237, 237, 237, 0.08); }
+  #panel-footer { padding: 8px; border-top: 1px solid rgba(32, 53, 43, 0.08); }
   #download-all {
     width: 100%;
     min-height: 28px;
     border: 0;
     border-radius: 4px;
-    background: rgba(212, 162, 66, 0.84);
-    color: #141415;
+    background: #294537;
+    color: #fff;
     font-weight: 500;
     cursor: pointer;
     font-size: 11px;
   }
-  #download-all:disabled { background: #232325; color: #929299; cursor: wait; }
-  #notice { margin-top: 8px; color: #b7b7bc; font-size: 11px; }
-  button:focus-visible { outline: 2px solid #d4a242; outline-offset: 2px; }
+  #download-all:disabled { background: #efebe2; color: #747d73; cursor: wait; }
+  #notice { margin-top: 8px; color: #536257; font-size: 11px; }
+  button:focus-visible { outline: 2px solid #294537; outline-offset: 2px; }
   @media (hover: hover) and (pointer: fine) {
-    #trigger:hover { background: rgba(42, 42, 45, 0.72); }
-    #dismiss:hover, #close-panel:hover { background: rgba(255, 255, 255, 0.1); }
-    .format-row:hover { background: rgba(255, 255, 255, 0.045); }
-    .download:hover { background: rgba(255, 255, 255, 0.08); }
-    #download-all:hover:not(:disabled) { background: rgba(212, 162, 66, 0.94); }
+    #trigger:hover { background: #efebe2; }
+    #dismiss:hover, #close-panel:hover { background: rgba(32, 53, 43, 0.06); }
+    .format-row:hover { background: rgba(32, 53, 43, 0.035); }
+    .download:hover { background: rgba(32, 53, 43, 0.06); }
+    #download-all:hover:not(:disabled) { background: #1e382a; }
   }
 `;
 
