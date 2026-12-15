@@ -2489,6 +2489,7 @@ private fun BrowserMenuSheet(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.zIndex(20f),
         dragHandle = null,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = BrowserTheme.colorScheme.surface,
