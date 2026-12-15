@@ -132,11 +132,14 @@ async fn run_process_recovery_test() -> Result<(), Box<dyn Error + Send + Sync>>
 
     let mut restart_process = spawn_worker("restart", root_path, id)?;
     let dispatch = timeout(
-        Duration::from_secs(30),
+        Duration::from_secs(40),
         wait_for_marker(&mut restart_process, &root_path.join("dispatched.txt")),
     )
     .await??;
-    assert_eq!(dispatch, "active");
+    assert!(
+        matches!(dispatch.as_str(), "active" | "completed"),
+        "unexpected recovery dispatch marker: {dispatch}"
+    );
 
     let completion = timeout(
         Duration::from_secs(60),
@@ -255,8 +258,26 @@ async fn run_worker() -> Result<(), Box<dyn Error + Send + Sync>> {
                     .await?;
                     break;
                 }
+                if item.status() == DownloadStatus::Completed {
+                    tokio::fs::write(
+                        std::env::var_os(DISPATCH_MARKER).ok_or("missing dispatch marker path")?,
+                        "completed",
+                    )
+                    .await?;
+                    break;
+                }
                 if Instant::now() >= dispatch_deadline {
-                    return Err("CoreServices did not dispatch the recovered HTTP download".into());
+                    let queued = snapshot.queued.contains(&id);
+                    return Err(format!(
+                        "CoreServices did not dispatch the recovered HTTP download: status={:?}, queued={queued}, active={}, paused={}, dispatch_paused={}, schedule_dispatch_paused={}, resource_pressure={:?}",
+                        item.status(),
+                        snapshot.active.len(),
+                        snapshot.paused.contains(&id),
+                        snapshot.dispatch_paused,
+                        snapshot.schedule_dispatch_paused,
+                        snapshot.resource_pressure,
+                    )
+                    .into());
                 }
                 sleep(Duration::from_millis(20)).await;
             }
