@@ -32,6 +32,8 @@ export const NATIVE_HOST_NAME = "com.fetchx.native_host";
 const RESPONSE_TIMEOUT_MS = 70_000;
 const RECONNECT_BASE_DELAY_MS = 1_000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
+const HOST_UNAVAILABLE_RECONNECT_MAX_DELAY_MS = 15_000;
+const MAX_HOST_UNAVAILABLE_RETRIES = 6;
 
 interface PendingRequest {
   request: BrowserRequest;
@@ -45,6 +47,7 @@ let activeRequest: PendingRequest | null = null;
 const pendingRequests: PendingRequest[] = [];
 let keepConnectionOpen = false;
 let reconnectAttempt = 0;
+let hostUnavailableRetryAttempt = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
 export class NativeHostError extends Error {
@@ -66,6 +69,10 @@ export class NativeHostError extends Error {
  * Never uses eval() or executes any data received from the host.
  */
 export async function sendToNativeHost(request: BrowserRequest): Promise<BrowserResponse> {
+  if (!nativePort && reconnectTimer === undefined) {
+    reconnectAttempt = 0;
+    hostUnavailableRetryAttempt = 0;
+  }
   return new Promise<BrowserResponse>((resolve, reject) => {
     pendingRequests.push({ request, resolve, reject });
     processNextRequest();
@@ -79,11 +86,14 @@ export async function sendToNativeHost(request: BrowserRequest): Promise<Browser
  */
 export function startNativeHostConnection(): void {
   keepConnectionOpen = true;
+  if (nativePort || reconnectTimer !== undefined) return;
+  reconnectAttempt = 0;
+  hostUnavailableRetryAttempt = 0;
   try {
     getNativePort();
   } catch (error) {
     console.warn("Could not connect to FetchX native host.", error);
-    if (!isKnownNativeHostUnavailableError(error)) scheduleReconnect();
+    scheduleReconnect(isKnownNativeHostUnavailableError(error));
   }
 }
 
@@ -113,7 +123,7 @@ function processNextRequest(): void {
     port = getNativePort();
   } catch (error) {
     rejectPendingRequests(new NativeHostError("Could not connect to FetchX native host.", error));
-    if (keepConnectionOpen && !isKnownNativeHostUnavailableError(error)) scheduleReconnect();
+    if (keepConnectionOpen) scheduleReconnect(isKnownNativeHostUnavailableError(error));
     return;
   }
 
@@ -152,6 +162,7 @@ function handleNativeMessage(port: NativePort, message: unknown): void {
   clearTimeout(pending.timeoutId);
   activeRequest = null;
   reconnectAttempt = 0;
+  hostUnavailableRetryAttempt = 0;
   if (!isValidResponse(message)) {
     pending.reject(
       new NativeHostError("Native host returned an unexpected response shape.", undefined, true),
@@ -185,6 +196,7 @@ function handleNativeDisconnect(port: NativePort): void {
 
   if (hostUnavailable) {
     rejectPendingRequests(error);
+    if (keepConnectionOpen) scheduleReconnect(true);
     return;
   }
   if (keepConnectionOpen || pendingRequests.length > 0) scheduleReconnect();
@@ -207,15 +219,22 @@ function isKnownNativeHostUnavailableError(error: unknown): boolean {
   return error instanceof Error && isNativeHostUnavailableError(error.message);
 }
 
-function scheduleReconnect(): void {
+function scheduleReconnect(hostUnavailable = false): void {
   if ((!keepConnectionOpen && pendingRequests.length === 0) || reconnectTimer !== undefined) {
     return;
   }
-  const delay = Math.min(
-    RECONNECT_BASE_DELAY_MS * (2 ** reconnectAttempt),
-    RECONNECT_MAX_DELAY_MS,
-  );
+  if (hostUnavailable && hostUnavailableRetryAttempt >= MAX_HOST_UNAVAILABLE_RETRIES) {
+    console.warn(
+      "FetchX native host is still unavailable; automatic retries will resume on the next browser startup or request.",
+    );
+    return;
+  }
+  const maxDelay = hostUnavailable
+    ? HOST_UNAVAILABLE_RECONNECT_MAX_DELAY_MS
+    : RECONNECT_MAX_DELAY_MS;
+  const delay = Math.min(RECONNECT_BASE_DELAY_MS * (2 ** reconnectAttempt), maxDelay);
   reconnectAttempt += 1;
+  if (hostUnavailable) hostUnavailableRetryAttempt += 1;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = undefined;
     try {
@@ -223,7 +242,7 @@ function scheduleReconnect(): void {
       processNextRequest();
     } catch (error) {
       console.warn("Could not reconnect to FetchX native host.", error);
-      scheduleReconnect();
+      scheduleReconnect(isKnownNativeHostUnavailableError(error));
     }
   }, delay);
 }

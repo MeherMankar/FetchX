@@ -2,12 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 describe("native host browser startup", () => {
   afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
     vi.resetModules();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
   it("retries the native host connection when the browser starts", async () => {
+    vi.useFakeTimers();
     const event = () => ({ addListener: vi.fn() });
     const onStartup = event();
     const port = {
@@ -48,7 +51,9 @@ describe("native host browser startup", () => {
     expect(onBrowserStartup).toBeTypeOf("function");
 
     onBrowserStartup?.();
+    expect(connectNative).toHaveBeenCalledTimes(1);
 
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(connectNative).toHaveBeenCalledTimes(2);
   });
 });
