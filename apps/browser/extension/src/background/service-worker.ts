@@ -51,6 +51,7 @@ import type {
 } from "../shared/page-media";
 
 startNativeHostConnection();
+browserApi.runtime.onStartup.addListener(startNativeHostConnection);
 
 // ────────────────────────────────────────────────────────────
 // Settings (persisted in chrome.storage.local)

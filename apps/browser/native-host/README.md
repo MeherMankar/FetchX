@@ -14,11 +14,14 @@ Native messaging host  (this binary)
       └─ remote target → HTTPS + bearer token → FetchX remote server
 ```
 
-The extension opens a persistent native-messaging port when its background
-context starts and reconnects with backoff after an unexpected host exit. The
-browser launches one host process for that connection; the host handles
-requests until the extension disconnects, then exits. Local download operations
-continue through the desktop's existing CoreServices and queue.
+The extension opens a persistent native-messaging port when installed and on
+browser startup, and reconnects with backoff after an unexpected host exit.
+FetchX registers the host for detected browsers during desktop startup and
+before guided extension installation. When an installed extension connects,
+that browser launches its own host process; no separate host service needs to
+be started manually. The host handles requests until the extension disconnects,
+then exits. Local download operations continue through the desktop's existing
+CoreServices and queue.
 
 For any request to the local FetchX target, if FetchX is not running, the host
 tries to start the desktop executable located beside or near the native host,
