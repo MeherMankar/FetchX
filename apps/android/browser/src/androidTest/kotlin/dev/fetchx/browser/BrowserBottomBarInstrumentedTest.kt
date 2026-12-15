@@ -1,5 +1,6 @@
 package dev.fetchx.browser
 
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -8,6 +9,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.fetchx.core.download.DownloadItem
 import dev.fetchx.core.download.DownloadPriority
 import dev.fetchx.core.download.DownloadState
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
@@ -65,6 +67,39 @@ class BrowserBottomBarInstrumentedTest {
         composeRule.onNodeWithContentDescription("Tabs, 1 tab").assertExists()
         composeRule.runOnIdle { tabCount.value = 3 }
         composeRule.onNodeWithContentDescription("Tabs, 3 tabs").assertExists()
+    }
+
+    @Test
+    fun bottomBarButtonsInvokeTheirActions() {
+        val actions = mutableStateListOf<String>()
+
+        composeRule.setContent {
+            FetchXBrowserTheme {
+                BrowserBottomBar(
+                    canGoBack = true,
+                    tabCount = 1,
+                    ongoingDownloadCount = 0,
+                    onBack = { actions += "back" },
+                    onHome = { actions += "home" },
+                    onDownloads = { actions += "downloads" },
+                    onTabs = { actions += "tabs" },
+                    onMenu = { actions += "menu" },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.onNodeWithContentDescription("Home").performClick()
+        composeRule.onNodeWithContentDescription("Tabs, 1 tab").performClick()
+        composeRule.onNodeWithContentDescription("Downloads").performClick()
+        composeRule.onNodeWithContentDescription("Menu").performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(
+                listOf("back", "home", "tabs", "downloads", "menu"),
+                actions.toList(),
+            )
+        }
     }
 
     @Test
