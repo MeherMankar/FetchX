@@ -17,6 +17,35 @@ require(configuredReleaseSigningVariables == 0 || configuredReleaseSigningVariab
 val ciArm64Only = providers.gradleProperty("ciArm64Only").orNull == "true"
 val appVersion = providers.gradleProperty("appVersion").orElse("0.0.0-dev").get().removePrefix("v")
 val appVersionCode = providers.gradleProperty("appVersionCode").orElse("1").get().toInt()
+val androidFfmpegAbis = if (ciArm64Only) {
+    listOf("arm64-v8a")
+} else {
+    listOf("arm64-v8a", "x86_64")
+}
+val androidFfmpegFiles = androidFfmpegAbis.flatMap { abi ->
+    listOf(
+        file("src/main/jniLibs/$abi/libfetchx_ffmpeg.so"),
+        file("src/main/jniLibs/$abi/libfetchx_ffprobe.so"),
+    )
+}
+val verifyAndroidFfmpegLibraries = tasks.register("verifyAndroidFfmpegLibraries") {
+    inputs.files(androidFfmpegFiles)
+    doLast {
+        val missing = androidFfmpegFiles.filterNot { it.isFile && it.length() > 0 }
+        check(missing.isEmpty()) {
+            "Cannot package Android media support; missing FFmpeg/FFprobe libraries: " +
+                missing.joinToString { it.relativeTo(projectDir).path } +
+                ". Build them with ANDROID_FFMPEG_ABIS=${androidFfmpegAbis.joinToString(",")} " +
+                "bash ./scripts/build-android-ffmpeg.sh from the repository root."
+        }
+    }
+}
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("NativeLibs") }
+    .configureEach {
+        dependsOn(verifyAndroidFfmpegLibraries)
+    }
+
 android {
     namespace = "dev.fetchx.app"
     testBuildType = "phase30Test"
