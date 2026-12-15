@@ -452,9 +452,9 @@ bash ./scripts/build-android-ffmpeg.sh
 
 The Android app's native yt-dlp media paths require these binaries. Gradle
 checks that FFmpeg and FFprobe are present for every packaged ABI before merging
-native libraries, and the bridge instrumentation test executes each binary's
-`-version` command on-device. CI builds the required ABI before assembling the
-APK.
+native libraries. The app instrumentation test executes both binaries on-device,
+generates a WAV with FFmpeg, and verifies it with FFprobe. CI builds the required
+ABI before assembling the APK.
 
 The builder is MIT-licensed. Its default FFmpeg build is LGPL-licensed; each
 enabled external codec library retains its own license and must be reviewed
