@@ -11,6 +11,15 @@ import kotlin.test.assertNotNull
  */
 class UtilsTest {
 
+    @Test
+    fun remaining_download_size_is_calculated_only_from_valid_totals() {
+        assertEquals(750L, remainingDownloadBytes(totalBytes = 1_000L, downloadedBytes = 250L))
+        assertEquals(0L, remainingDownloadBytes(totalBytes = 1_000L, downloadedBytes = 1_200L))
+        assertNull(remainingDownloadBytes(totalBytes = null, downloadedBytes = 250L))
+        assertNull(remainingDownloadBytes(totalBytes = 0L, downloadedBytes = 0L))
+        assertNull(remainingDownloadBytes(totalBytes = 1_000L, downloadedBytes = -1L))
+    }
+
     // ── sanitizeFailureReason ──────────────────────────────────────────────
 
     @Test

@@ -237,6 +237,10 @@ fun DownloadItemRow(
                         // Capture nullable properties as locals so the compiler can smart-cast them.
                         val totalBytes = state.totalBytes
                         val etaSeconds = state.etaSeconds
+                        val remainingBytes = remainingDownloadBytes(
+                            totalBytes = totalBytes,
+                            downloadedBytes = state.downloadedBytes,
+                        )
 
                         // Progress bar
                         val progress = if (totalBytes != null && totalBytes > 0) {
@@ -272,13 +276,23 @@ fun DownloadItemRow(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        remainingBytes?.let { bytes ->
+                            Text(
+                                text = "${formatBytes(bytes)} remaining",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
 
                         Spacer(modifier = Modifier.height(4.dp))
 
                         // Keep transfer details separate from actions on narrow screens.
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = formatSpeed(state.speedBytesPerSec),
+                                text = state.speedBytesPerSec
+                                    .takeIf { it > 0L }
+                                    ?.let(::formatSpeed)
+                                    ?: "Measuring speed",
                                 style = MaterialTheme.typography.labelMedium,
                             )
                             if (etaSeconds != null) {
@@ -999,6 +1013,12 @@ internal fun formatSpeed(bytesPerSec: Long): String = when {
     bytesPerSec >= 1_048_576 -> String.format("%.1f MB/s", bytesPerSec / 1_048_576.0)
     bytesPerSec >= 1_024 -> String.format("%.0f KB/s", bytesPerSec / 1_024.0)
     else -> "$bytesPerSec B/s"
+}
+
+internal fun remainingDownloadBytes(totalBytes: Long?, downloadedBytes: Long): Long? {
+    val total = totalBytes?.takeIf { it > 0L } ?: return null
+    if (downloadedBytes < 0L) return null
+    return (total - downloadedBytes).coerceAtLeast(0L)
 }
 
 internal fun formatEta(seconds: Long): String = when {

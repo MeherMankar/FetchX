@@ -191,6 +191,22 @@ class MappingTest {
     }
 
     @Test
+    fun downloadingProgressMapsKnownSizeSpeedAndEta() {
+        val item = makeDto(
+            status = DownloadStatusDto.DOWNLOADING,
+            downloadedBytes = 512uL,
+            totalBytes = 2_048L,
+            speed = 128L,
+            eta = 12L,
+        )
+        val state = repo.mapItemPublic(item).state as DownloadState.Active
+
+        assertEquals(2_048L, state.totalBytes)
+        assertEquals(128L, state.speedBytesPerSec)
+        assertEquals(12L, state.etaSeconds)
+    }
+
+    @Test
     fun failedStatusMapsToFailedStateWithRetryableTrue() {
         val item = makeDto(status = DownloadStatusDto.FAILED, errorMessage = "connection reset")
         val mapped = repo.mapItemPublic(item)

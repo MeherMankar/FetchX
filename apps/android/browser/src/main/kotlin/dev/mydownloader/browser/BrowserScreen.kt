@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.material.DismissDirection
 import androidx.compose.material.DismissValue
+import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.DropdownMenu
 import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.ExtendedFloatingActionButton
@@ -1312,6 +1313,9 @@ fun BrowserScreen(
     }
 
     uiState.pendingMediaVideo?.let { video ->
+        val formatPickerButtonColors = ButtonDefaults.textButtonColors(
+            contentColor = BrowserTheme.colorScheme.onSurface,
+        )
         AlertDialog(
             onDismissRequest = viewModel::closeMediaFormatPicker,
             title = { Text("Choose video format") },
@@ -1342,6 +1346,7 @@ fun BrowserScreen(
                         TextButton(
                             onClick = { viewModel.requestMediaFormats(video) },
                             enabled = !uiState.isQueueingMedia,
+                            colors = formatPickerButtonColors,
                         ) {
                             Text("Retry")
                         }
@@ -1350,6 +1355,7 @@ fun BrowserScreen(
                             TextButton(
                                 onClick = { viewModel.downloadDetectedVideo(video) },
                                 enabled = !uiState.isQueueingMedia,
+                                colors = formatPickerButtonColors,
                             ) {
                                 Text(if (uiState.isQueueingMedia) "Adding download…" else "Download automatically")
                             }
@@ -1362,7 +1368,7 @@ fun BrowserScreen(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 400.dp),
+                                .heightIn(max = 320.dp),
                             contentPadding = PaddingValues(bottom = 8.dp),
                         ) {
                             item {
@@ -1373,6 +1379,7 @@ fun BrowserScreen(
                                     onClick = { viewModel.downloadDetectedVideo(video) },
                                     enabled = !uiState.isQueueingMedia,
                                     modifier = Modifier.fillMaxWidth(),
+                                    colors = formatPickerButtonColors,
                                 ) {
                                     Text(
                                         if (uiState.isQueueingMedia) {
@@ -1399,6 +1406,7 @@ fun BrowserScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                     enabled = !uiState.isQueueingMedia,
+                                    colors = formatPickerButtonColors,
                                 ) {
                                     Text(label)
                                 }
@@ -1418,6 +1426,7 @@ fun BrowserScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                     enabled = !uiState.isQueueingMedia,
+                                    colors = formatPickerButtonColors,
                                 ) {
                                     Text(
                                         format.label,
@@ -1439,6 +1448,7 @@ fun BrowserScreen(
                                     TextButton(
                                         onClick = { viewModel.downloadDetectedVideo(stream) },
                                         modifier = Modifier.fillMaxWidth(),
+                                        colors = formatPickerButtonColors,
                                     ) {
                                         Text(
                                             stream.suggestedFilename,
@@ -1461,7 +1471,10 @@ fun BrowserScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = viewModel::closeMediaFormatPicker) {
+                TextButton(
+                    onClick = viewModel::closeMediaFormatPicker,
+                    colors = formatPickerButtonColors,
+                ) {
                     Text("Cancel")
                 }
             },
