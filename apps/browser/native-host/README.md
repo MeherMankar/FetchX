@@ -65,47 +65,79 @@ Windows).
 
 ## Installation (Windows)
 
-1. Build the release binary (above).
-2. Load the extension from FetchX Settings → Browser extensions. The extension
-   uses a fixed Chromium ID, so no ID argument is needed.
-3. Run the installation script to register the native messaging host:
+### Standard FetchX installation
+
+The FetchX desktop app extracts the browser extensions and registers the native
+host for detected browsers during startup. Open **Settings → Browser
+extensions** to follow the browser-specific installation steps and check that
+the browser row reports **Native host ready**. The host is launched by the
+browser when the installed extension connects; it is not a background service
+that must be started manually. The status reflects the browser's registration
+entry; it is not an end-to-end connection test. For Chromium, use the unpacked
+extension folder shown in Settings; for Firefox, use the add-on installation
+link shown there.
+
+### Manual Chromium host registration
+
+Use the script for development builds or to repair a missing registration. If
+there is no installed host binary, build one from the repository root:
+
+```powershell
+cargo build --release -p fetchx-native-host
+```
+
+Then run the script from its directory:
 
 ```powershell
 cd apps\browser\native-host\manifest
 .\install-windows.ps1
 ```
 
-This writes the native messaging host manifest to `%APPDATA%\fetchx\native-host\`
-and registers the native host in the Windows Registry. It does not install the
-browser extension; use **Load unpacked** in the browser's extension page.
+The script writes
+`%APPDATA%\fetchx\native-host\com.fetchx.native_host.json` and registers it
+for supported Chromium browsers in the current user's registry. The default
+extension ID is FetchX's fixed Chromium ID. This script registers only the
+native host; install or load the extension separately.
 
 To uninstall:
 
 ```powershell
-.\install-windows.ps1 -ExtensionId "your32characterextensionidhere" -Uninstall
+.\install-windows.ps1 -Uninstall
 ```
 
-### Firefox
+If you registered a custom extension ID, pass that same ID to `-ExtensionId`
+when uninstalling.
+
+### Manual Firefox host registration
 
 Firefox uses a separate host manifest and registry entry. Its manifest allows
 the fixed extension ID `FetchX@FetchX.app` in `allowed_extensions`, so it does
-not overwrite the Chrome/Edge `allowed_origins` manifest.
+not overwrite the Chromium `allowed_origins` manifest. The FetchX desktop app
+normally handles this registration automatically for detected Firefox-family
+browsers.
 
-After building the release binary, run:
+For development or repair, build the host binary if needed, then run:
 
 ```powershell
+cargo build --release -p fetchx-native-host
 cd apps\browser\native-host\manifest
 .\install-firefox-windows.ps1
 ```
 
-The script registers the native host only. Use **Load Temporary Add-on** in
-Firefox and select the `manifest.json` from FetchX Settings → Browser extensions.
-Temporary add-ons are removed when Firefox exits; a permanent Firefox add-on
-must be signed. To uninstall the Firefox native-host registration:
+The script registers the host only. For a development extension, use **Load
+Temporary Add-on** in Firefox and select `manifest.json` from the built
+`apps\browser\extension\dist-firefox\` directory. Temporary add-ons are removed
+when Firefox exits; FetchX's published add-on is the permanent installation
+path. To uninstall the Firefox native-host registration:
 
 ```powershell
 .\install-firefox-windows.ps1 -Uninstall
 ```
+
+After repairing or changing a registration, fully restart the browser. The
+extension retries a missing host with bounded backoff; if that retry window has
+ended, a browser restart or a new extension request starts another attempt
+window.
 
 ## State file location
 
@@ -126,19 +158,50 @@ The state file is removed when FetchX shuts down.
 
 ## Extension ID
 
-The native messaging host manifest must allow the exact extension ID. Chrome
-and Edge use `allowed_origins`; Firefox uses `allowed_extensions`. The
-development Chromium ID changes depending on the machine and whether the
-extension is packed; Firefox uses the fixed ID `FetchX@FetchX.app`.
+The native-host manifest must allow the exact extension ID. Chromium uses
+`allowed_origins`; Firefox uses `allowed_extensions`. FetchX's Chromium
+manifest contains a fixed public key, so the official unpacked and packaged
+builds share the same ID: `iemejekblepcfhklcadedfdmgnhjifio`. Firefox's ID is
+also fixed: `FetchX@FetchX.app`.
 
 **Development flow:**
 
-1. Load the `apps/browser/extension/` directory as an unpacked extension in
-   `chrome://extensions/`.
-2. Note the generated extension ID (a 32-character lowercase string).
-3. Run `install-windows.ps1` with that ID.
-4. Reload the extension if you update it.
+1. From the repository root, run:
+
+   ```powershell
+   cd apps\browser\extension
+   npm run build
+   ```
+
+2. In Chromium, open `chrome://extensions/`, enable Developer mode, choose
+   **Load unpacked**, and select `apps\browser\extension\dist-chromium`.
+3. Confirm the ID shown in the browser is FetchX's fixed Chromium ID. If you
+   intentionally change or remove the manifest key, register the actual ID
+   shown by the browser with `install-windows.ps1 -ExtensionId "<id>"`.
+4. In Firefox, use **Load Temporary Add-on** and select
+   `apps\browser\extension\dist-firefox\manifest.json`.
 
 For production deployment, a packed extension has a stable ID derived from its
 signing key.  See [Chrome's documentation](https://developer.chrome.com/docs/extensions/reference/manifest/key)
 for details on generating a stable ID.
+
+## Troubleshooting
+
+- **FetchX Settings shows “Not registered”:** start or repair the FetchX
+  desktop app, then check **Settings → Browser extensions** again. The row
+  reports native-host registration per detected browser.
+- **The browser reports that the native host is missing:** verify the
+  registration points to an existing `fetchx-native-host.exe`, the extension
+  is enabled, and its ID matches the manifest allowlist. For a manual setup,
+  the Chromium manifest is
+  `%APPDATA%\fetchx\native-host\com.fetchx.native_host.json`; Firefox uses
+  `%APPDATA%\fetchx\native-host\com.fetchx.native_host.firefox.json`.
+- **The host was just installed or repaired:** fully exit and restart that
+  browser so it reloads native-host registration. An already-open browser may
+  continue using its earlier registration.
+- **The extension still cannot connect:** confirm the correct extension
+  folder/add-on is loaded. In Chromium, open `chrome://extensions/`, enable
+  Developer mode, and inspect FetchX's **Errors** or service-worker console. In
+  Firefox, inspect the add-on in `about:debugging#/runtime/this-firefox`. The
+  native host writes diagnostics to stderr; stdout is reserved for
+  native-messaging protocol frames.

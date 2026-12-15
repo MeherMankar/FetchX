@@ -34,11 +34,11 @@ use std::{
 
 use fetchx_browser_protocol::{
     BrowserErrorCode, BrowserRequest, BrowserRequestBody, BrowserResponse, BrowserRpcTarget,
-    NativeMessagingError, read_frame, write_frame,
+    MAX_MESSAGE_BYTES, NativeMessagingError, read_frame, write_frame,
 };
 use fetchx_remote_protocol::DOWNLOAD_CREATE;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
     time::{sleep, timeout},
 };
@@ -49,9 +49,10 @@ mod remote;
 
 const DESKTOP_START_TIMEOUT: Duration = Duration::from_secs(20);
 const DESKTOP_START_POLL_INTERVAL: Duration = Duration::from_millis(250);
-// Media extraction defaults to 30 seconds; keep cold start plus response
-// within the extension's 70-second limit.
+// Media extraction defaults to 30 seconds; keep cold start, request write,
+// and response within the extension's 70-second limit.
 const DESKTOP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(40);
+const DESKTOP_REQUEST_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn main() {
     // All diagnostics to stderr — stdout is protocol traffic only.
@@ -225,14 +226,37 @@ fn forward_to_desktop(request: BrowserRequest) -> Result<BrowserResponse, HostEr
             token: state.token.clone(),
             request,
         };
-        let json =
-            serde_json::to_vec(&ipc_request).map_err(|e| HostError::Serialize(e.to_string()))?;
-        let length = u32::try_from(json.len()).unwrap_or(u32::MAX);
-        stream
-            .write_all(&length.to_le_bytes())
-            .await
-            .map_err(HostError::Io)?;
-        stream.write_all(&json).await.map_err(HostError::Io)?;
+        let json = match serialize_desktop_ipc_request(&ipc_request) {
+            Ok(json) => json,
+            Err(response) => return Ok(response),
+        };
+        match write_desktop_request(&mut stream, &json, DESKTOP_REQUEST_WRITE_TIMEOUT).await {
+            Ok(()) => {}
+            Err(DesktopRequestWriteError::Oversized(length)) => {
+                warn!(length, "desktop IPC request exceeds the maximum frame size");
+                return Ok(BrowserResponse::error(
+                    None,
+                    BrowserErrorCode::InvalidRequest,
+                    "Request exceeds the maximum allowed size.",
+                ));
+            }
+            Err(DesktopRequestWriteError::Timeout) => {
+                warn!("timed out writing request to desktop");
+                return Ok(response_error(
+                    may_have_created_download,
+                    BrowserErrorCode::DesktopUnavailable,
+                    "FetchX did not accept the request in time.",
+                ));
+            }
+            Err(DesktopRequestWriteError::Io(error)) => {
+                warn!(%error, "could not write request to desktop");
+                return Ok(response_error(
+                    may_have_created_download,
+                    BrowserErrorCode::DesktopUnavailable,
+                    "FetchX could not accept the request.",
+                ));
+            }
+        }
 
         match read_desktop_response(&mut stream, DESKTOP_RESPONSE_TIMEOUT).await {
             Ok(response) => Ok(response),
@@ -278,6 +302,52 @@ fn forward_to_desktop(request: BrowserRequest) -> Result<BrowserResponse, HostEr
             }
         }
     })
+}
+
+fn serialize_desktop_ipc_request(
+    request: &ipc::DesktopIpcRequest,
+) -> Result<Vec<u8>, BrowserResponse> {
+    let json = serde_json::to_vec(request).map_err(|_| {
+        BrowserResponse::error(
+            None,
+            BrowserErrorCode::InternalError,
+            "The request could not be encoded.",
+        )
+    })?;
+    if json.len() > MAX_MESSAGE_BYTES as usize {
+        return Err(BrowserResponse::error(
+            None,
+            BrowserErrorCode::InvalidRequest,
+            "Request exceeds the maximum allowed size.",
+        ));
+    }
+    Ok(json)
+}
+
+#[derive(Debug)]
+enum DesktopRequestWriteError {
+    Oversized(usize),
+    Timeout,
+    Io(io::Error),
+}
+
+async fn write_desktop_request<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    request: &[u8],
+    write_timeout: Duration,
+) -> Result<(), DesktopRequestWriteError> {
+    if request.len() > MAX_MESSAGE_BYTES as usize {
+        return Err(DesktopRequestWriteError::Oversized(request.len()));
+    }
+    let length = u32::try_from(request.len())
+        .map_err(|_| DesktopRequestWriteError::Oversized(request.len()))?;
+    timeout(write_timeout, async {
+        stream.write_all(&length.to_le_bytes()).await?;
+        stream.write_all(request).await
+    })
+    .await
+    .map_err(|_| DesktopRequestWriteError::Timeout)?
+    .map_err(DesktopRequestWriteError::Io)
 }
 
 #[derive(Debug)]
@@ -413,16 +483,18 @@ mod tests {
     use std::path::PathBuf;
 
     use fetchx_browser_protocol::{
-        BrowserErrorCode, BrowserResponse, BrowserResponseBody, BrowserRpcRequest,
-        PROTOCOL_VERSION, read_frame,
+        BrowserErrorCode, BrowserRequestBody, BrowserResponse, BrowserResponseBody,
+        BrowserRpcRequest, MAX_MESSAGE_BYTES, PROTOCOL_VERSION, read_frame,
     };
     use fetchx_remote_protocol::{RpcId, RpcRequest};
     use tokio::io::AsyncWriteExt;
 
     use super::{
-        DESKTOP_RESPONSE_TIMEOUT, DESKTOP_START_TIMEOUT, DesktopResponseReadError,
-        can_launch_desktop_for, desktop_executable_candidates, process_frames,
-        read_desktop_response, request_may_have_created_download, response_error,
+        DESKTOP_REQUEST_WRITE_TIMEOUT, DESKTOP_RESPONSE_TIMEOUT, DESKTOP_START_TIMEOUT,
+        DesktopRequestWriteError, DesktopResponseReadError, can_launch_desktop_for,
+        desktop_executable_candidates, process_frames, read_desktop_response,
+        request_may_have_created_download, response_error, serialize_desktop_ipc_request,
+        write_desktop_request,
     };
 
     #[test]
@@ -454,8 +526,65 @@ mod tests {
     fn desktop_response_budget_covers_media_extraction_and_cold_start() {
         assert!(DESKTOP_RESPONSE_TIMEOUT > std::time::Duration::from_secs(30));
         assert!(
-            DESKTOP_START_TIMEOUT + DESKTOP_RESPONSE_TIMEOUT < std::time::Duration::from_secs(70)
+            DESKTOP_START_TIMEOUT + DESKTOP_REQUEST_WRITE_TIMEOUT + DESKTOP_RESPONSE_TIMEOUT
+                < std::time::Duration::from_secs(70)
         );
+    }
+
+    #[test]
+    fn rejects_ipc_envelope_that_exceeds_limit_when_browser_frame_fits() {
+        let mut request = local_rpc("download.create");
+        if let BrowserRequestBody::Rpc(rpc) = &mut request.body {
+            rpc.request.params = Some(serde_json::json!({"padding": ""}));
+        } else {
+            panic!("expected an RPC request");
+        }
+
+        let max_frame_size = MAX_MESSAGE_BYTES as usize;
+        let base_len = serde_json::to_vec(&request)
+            .expect("serialize browser request")
+            .len();
+        assert!(base_len < max_frame_size);
+
+        if let BrowserRequestBody::Rpc(rpc) = &mut request.body {
+            rpc.request.params = Some(serde_json::json!({
+                "padding": "x".repeat(max_frame_size - base_len)
+            }));
+        }
+        assert_eq!(
+            serde_json::to_vec(&request)
+                .expect("serialize maximum-sized browser request")
+                .len(),
+            max_frame_size
+        );
+
+        let ipc_request = super::ipc::DesktopIpcRequest {
+            token: "t".repeat(32),
+            request,
+        };
+        let Err(response) = serialize_desktop_ipc_request(&ipc_request) else {
+            panic!("expected oversized IPC envelope to be rejected");
+        };
+        let BrowserResponseBody::Err(error) = response.body else {
+            panic!("expected an error response");
+        };
+        assert_eq!(error.error.code, BrowserErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn times_out_if_desktop_stalls_while_receiving_request() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let (mut client, _server) = tokio::io::duplex(1);
+            let result =
+                write_desktop_request(&mut client, &[0; 16], std::time::Duration::from_millis(5))
+                    .await;
+            assert!(matches!(result, Err(DesktopRequestWriteError::Timeout)));
+        });
     }
 
     #[test]
@@ -672,10 +801,6 @@ fn response_error(
 enum HostError {
     #[error("native messaging framing error: {0}")]
     Framing(#[from] NativeMessagingError),
-    #[error("I/O error: {0}")]
-    Io(#[source] io::Error),
-    #[error("serialization error: {0}")]
-    Serialize(String),
     #[error("Tokio runtime error: {0}")]
     Runtime(String),
 }

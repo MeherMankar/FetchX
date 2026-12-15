@@ -420,11 +420,14 @@ pub fn read_frame<R: std::io::Read>(
     reader: &mut R,
 ) -> Result<Option<Vec<u8>>, NativeMessagingError> {
     let mut len_buf = [0u8; 4];
-    match reader.read_exact(&mut len_buf) {
-        Ok(()) => {}
-        Err(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+    match reader.read(&mut len_buf[..1]) {
+        Ok(0) => return Ok(None),
+        Ok(_) => {}
         Err(e) => return Err(NativeMessagingError::Io(e)),
     }
+    reader
+        .read_exact(&mut len_buf[1..])
+        .map_err(NativeMessagingError::Io)?;
 
     let length = u32::from_le_bytes(len_buf);
     if length == 0 {
@@ -710,6 +713,18 @@ mod tests {
     fn eof_returns_none() {
         let buf: &[u8] = &[];
         assert!(read_frame(&mut &buf[..]).unwrap().is_none());
+    }
+
+    #[test]
+    fn truncated_length_prefix_returns_io_error() {
+        for prefix_length in 1..4 {
+            let buf = vec![0u8; prefix_length];
+            assert!(matches!(
+                read_frame(&mut &buf[..]),
+                Err(NativeMessagingError::Io(error))
+                    if error.kind() == std::io::ErrorKind::UnexpectedEof
+            ));
+        }
     }
 
     #[test]
