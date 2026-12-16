@@ -80,9 +80,10 @@ impl YtDlpProcessRunnerAdapter {
         executable: &Path,
         url: &str,
         command_timeout: Duration,
+        options: &fetchx_media_extractor::ytdlp::RunnerOptions<'_>,
     ) -> Result<Vec<RawFormat>, RunnerError> {
         let yt_dlp_formats = runner
-            .discover_formats(executable, url, command_timeout)
+            .discover_formats_with_options(executable, url, command_timeout, options)
             .await
             .map_err(|error| map_ytdlp_error_to_runner_error(&error))?;
 
@@ -96,6 +97,13 @@ impl YtDlpProcessRunnerAdapter {
                      file_size_bytes,
                      title,
                      platform,
+                     video_codec,
+                     audio_codec,
+                     width,
+                     height,
+                     fps,
+                     bitrate,
+                     duration,
                  }| RawFormat {
                     format_id,
                     ext: extension,
@@ -106,13 +114,13 @@ impl YtDlpProcessRunnerAdapter {
                     // Fields not available from the display DTO.
                     url: None,
                     protocol: None,
-                    video_codec: None,
-                    audio_codec: None,
-                    width: None,
-                    height: None,
-                    fps: None,
-                    bitrate: None,
-                    duration: None,
+                    video_codec,
+                    audio_codec,
+                    width,
+                    height,
+                    fps,
+                    bitrate,
+                    duration,
                     thumbnail_url: None,
                     webpage_url: None,
                     required_headers: Vec::new(),
@@ -138,8 +146,19 @@ impl ProcessRunner for YtDlpProcessRunnerAdapter {
             let runner = Arc::clone(runner);
             let executable = self.executable.clone();
             let url = url.to_owned();
+            let options = fetchx_media_extractor::ytdlp::RunnerOptions {
+                cookie_file: options.cookie_file,
+                extra_headers: options.extra_headers,
+            };
             return Box::pin(async move {
-                Self::discover_via_runner(runner.as_ref(), &executable, &url, command_timeout).await
+                Self::discover_via_runner(
+                    runner.as_ref(),
+                    &executable,
+                    &url,
+                    command_timeout,
+                    &options,
+                )
+                .await
             });
         }
 
@@ -413,6 +432,103 @@ fn map_ytdlp_error_to_runner_error(e: &YtDlpError) -> RunnerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ytdlp::{YtDlpProcessExit, YtDlpRunnerEvent};
+    use std::sync::Mutex;
+
+    type ReceivedOptions = (Option<PathBuf>, Vec<(String, String)>);
+
+    #[derive(Default)]
+    struct OptionsAwareRunner {
+        received: Mutex<Option<ReceivedOptions>>,
+    }
+
+    impl YtDlpProcessRunner for OptionsAwareRunner {
+        fn validate_version<'a>(
+            &'a self,
+            _executable: &'a Path,
+            _timeout: Duration,
+        ) -> crate::ytdlp::YtDlpRunnerFuture<'a, Result<String, YtDlpError>> {
+            Box::pin(async { Ok("test".to_owned()) })
+        }
+
+        fn run<'a>(
+            &'a self,
+            _executable: &'a Path,
+            _arguments: &'a [OsString],
+            _stop: tokio::sync::watch::Receiver<bool>,
+            _events: tokio::sync::mpsc::Sender<YtDlpRunnerEvent>,
+        ) -> crate::ytdlp::YtDlpRunnerFuture<'a, Result<YtDlpProcessExit, YtDlpError>> {
+            Box::pin(async {
+                Ok(YtDlpProcessExit {
+                    success: true,
+                    code: Some(0),
+                })
+            })
+        }
+
+        fn discover_formats_with_options<'a>(
+            &'a self,
+            _executable: &'a Path,
+            _url: &'a str,
+            _timeout: Duration,
+            options: &'a fetchx_media_extractor::ytdlp::RunnerOptions<'a>,
+        ) -> crate::ytdlp::YtDlpRunnerFuture<'a, Result<Vec<crate::ytdlp::YtDlpFormat>, YtDlpError>>
+        {
+            let cookie_file = options.cookie_file.map(PathBuf::from);
+            let headers = options.extra_headers.to_vec();
+            Box::pin(async move {
+                *self.received.lock().expect("runner state mutex") = Some((cookie_file, headers));
+                Ok(vec![crate::ytdlp::YtDlpFormat {
+                    format_id: "video".to_owned(),
+                    label: "1080p".to_owned(),
+                    video_codec: Some("avc1".to_owned()),
+                    audio_codec: Some("mp4a".to_owned()),
+                    width: Some(1920),
+                    height: Some(1080),
+                    fps: Some(29.97),
+                    bitrate: Some(4_000_000),
+                    duration: Some(60.0),
+                    ..crate::ytdlp::YtDlpFormat::default()
+                }])
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn in_process_adapter_forwards_access_options_and_format_metadata() {
+        use fetchx_media_extractor::ytdlp::{ProcessRunner, RunnerOptions};
+
+        let runner = Arc::new(OptionsAwareRunner::default());
+        let adapter = YtDlpProcessRunnerAdapter::new(runner.clone(), PathBuf::from("native-ytdlp"));
+        let cookie_file = PathBuf::from("user-cookies.txt");
+        let headers = vec![("X-Playback".to_owned(), "allowed".to_owned())];
+        let options = RunnerOptions {
+            cookie_file: Some(&cookie_file),
+            extra_headers: &headers,
+        };
+        let formats = adapter
+            .discover_formats(
+                Path::new("unused"),
+                "https://example.test/watch",
+                Duration::from_secs(5),
+                &options,
+            )
+            .await
+            .expect("format discovery");
+
+        let received = runner.received.lock().expect("runner state mutex");
+        let (received_cookie_file, received_headers) =
+            received.as_ref().expect("options were forwarded");
+        assert_eq!(received_cookie_file.as_deref(), Some(cookie_file.as_path()));
+        assert_eq!(received_headers, &headers);
+        assert_eq!(formats[0].video_codec.as_deref(), Some("avc1"));
+        assert_eq!(formats[0].audio_codec.as_deref(), Some("mp4a"));
+        assert_eq!(formats[0].width, Some(1920));
+        assert_eq!(formats[0].height, Some(1080));
+        assert_eq!(formats[0].fps, Some(29.97));
+        assert_eq!(formats[0].bitrate, Some(4_000_000));
+        assert_eq!(formats[0].duration, Some(60.0));
+    }
 
     #[test]
     fn format_discovery_errors_do_not_expose_native_details() {

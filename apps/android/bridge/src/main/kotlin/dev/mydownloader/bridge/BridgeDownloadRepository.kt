@@ -346,11 +346,19 @@ class BridgeDownloadRepository(
         withContext(Dispatchers.IO) {
             service.discoverMediaFormats(url).map { format ->
                 YtDlpFormat(
-                    format.formatId,
-                    format.label,
-                    format.extension,
-                    format.title,
-                    format.platform,
+                    formatId = format.formatId,
+                    label = format.label,
+                    extension = format.extension,
+                    title = format.title,
+                    platform = format.platform,
+                    videoCodec = format.videoCodec,
+                    audioCodec = format.audioCodec,
+                    width = format.width,
+                    height = format.height,
+                    fps = format.fps,
+                    bitrate = format.bitrate,
+                    fileSizeBytes = format.fileSizeBytes,
+                    duration = format.duration,
                 )
             }
         }

@@ -131,6 +131,14 @@ pub struct YtDlpFormatDto {
     pub extension: Option<String>,
     pub title: Option<String>,
     pub platform: Option<String>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fps: Option<f64>,
+    pub bitrate: Option<u64>,
+    pub file_size_bytes: Option<u64>,
+    pub duration: Option<f64>,
 }
 
 pub enum YoutubePlayerClientDto {

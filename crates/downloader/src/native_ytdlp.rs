@@ -9,8 +9,8 @@ use std::{
 use fetchx_models::YtDlpAudioFormat;
 use tokio::sync::{mpsc, watch};
 use yt_dlp_rs::{
-    DownloadControl, DownloadOptions, Error as NativeYtDlpError, ExtractResult, ExtractionOptions,
-    Interrupt, VideoInfo, YoutubeDl, YoutubeOptions,
+    CookieJar, DownloadControl, DownloadOptions, Error as NativeYtDlpError, ExtractResult,
+    ExtractionOptions, HttpOptions, Interrupt, RequestScope, VideoInfo, YoutubeDl, YoutubeOptions,
 };
 
 use crate::{
@@ -140,26 +140,54 @@ impl YtDlpProcessRunner for NativeYtDlpProcessRunner {
         command_timeout: Duration,
     ) -> YtDlpRunnerFuture<'a, Result<Vec<YtDlpFormat>, YtDlpError>> {
         let url = url.to_owned();
-        Box::pin(async move {
-            fetchx_media_extractor::is_safe_media_url(&url).map_err(|_| YtDlpError::InvalidUrl)?;
-            let interrupt = Interrupt::new();
-            let worker_interrupt = interrupt.clone();
-            let mut worker =
-                tokio::task::spawn_blocking(move || discover_formats(&url, worker_interrupt));
-            tokio::select! {
-                result = &mut worker => match result {
-                    Ok(result) => result,
-                    Err(_) => Err(YtDlpError::RuntimeFailure(
-                        "native yt-dlp format discovery worker terminated unexpectedly".into(),
-                    )),
-                },
-                _ = tokio::time::sleep(command_timeout) => {
-                    interrupt.cancel();
-                    let _ = worker.await;
-                    Err(YtDlpError::FormatDiscoveryTimeout)
-                }
-            }
-        })
+        Box::pin(discover_formats_async(
+            url,
+            command_timeout,
+            None,
+            Vec::new(),
+        ))
+    }
+
+    fn discover_formats_with_options<'a>(
+        &'a self,
+        _executable: &'a Path,
+        url: &'a str,
+        command_timeout: Duration,
+        options: &'a fetchx_media_extractor::ytdlp::RunnerOptions<'a>,
+    ) -> YtDlpRunnerFuture<'a, Result<Vec<YtDlpFormat>, YtDlpError>> {
+        Box::pin(discover_formats_async(
+            url.to_owned(),
+            command_timeout,
+            options.cookie_file.map(PathBuf::from),
+            options.extra_headers.to_vec(),
+        ))
+    }
+}
+
+async fn discover_formats_async(
+    url: String,
+    command_timeout: Duration,
+    cookie_file: Option<PathBuf>,
+    extra_headers: Vec<(String, String)>,
+) -> Result<Vec<YtDlpFormat>, YtDlpError> {
+    fetchx_media_extractor::is_safe_media_url(&url).map_err(|_| YtDlpError::InvalidUrl)?;
+    let interrupt = Interrupt::new();
+    let worker_interrupt = interrupt.clone();
+    let mut worker = tokio::task::spawn_blocking(move || {
+        discover_formats(&url, worker_interrupt, cookie_file, extra_headers)
+    });
+    tokio::select! {
+        result = &mut worker => match result {
+            Ok(result) => result,
+            Err(_) => Err(YtDlpError::RuntimeFailure(
+                "native yt-dlp format discovery worker terminated unexpectedly".into(),
+            )),
+        },
+        _ = tokio::time::sleep(command_timeout) => {
+            interrupt.cancel();
+            let _ = worker.await;
+            Err(YtDlpError::FormatDiscoveryTimeout)
+        }
     }
 }
 
@@ -265,7 +293,7 @@ fn run_request(
     interrupt: Interrupt,
     events: mpsc::Sender<YtDlpRunnerEvent>,
 ) -> Result<Option<(PathBuf, PathBuf)>, YtDlpError> {
-    let client = native_client()
+    let client = native_client(None)
         .map_err(|error| crate::ytdlp::staged_runtime_failure("extraction", error.to_string()))?;
     let selectors = selectors_for_request(request.format.as_deref(), request.audio_format);
     let extraction = extract_unselected(&client, &request.url, &interrupt)?;
@@ -532,21 +560,37 @@ fn split_selectors(expression: &str) -> Vec<&str> {
     selectors
 }
 
-fn discover_formats(url: &str, interrupt: Interrupt) -> Result<Vec<YtDlpFormat>, YtDlpError> {
-    let client = native_client().map_err(|error| {
+fn discover_formats(
+    url: &str,
+    interrupt: Interrupt,
+    cookie_file: Option<PathBuf>,
+    extra_headers: Vec<(String, String)>,
+) -> Result<Vec<YtDlpFormat>, YtDlpError> {
+    let client = native_client(cookie_file).map_err(|error| {
         crate::ytdlp::staged_runtime_failure("format_discovery", error.to_string())
     })?;
     let mut options = ExtractionOptions::default();
     options.interrupt = Some(interrupt.clone());
+    if !extra_headers.is_empty() {
+        let parsed_url = reqwest::Url::parse(url).map_err(|error| {
+            crate::ytdlp::staged_runtime_failure("format_discovery", error.to_string())
+        })?;
+        let mut scope = RequestScope::new(&parsed_url).map_err(|error| {
+            crate::ytdlp::staged_runtime_failure("format_discovery", error.to_string())
+        })?;
+        for (name, value) in extra_headers {
+            scope = scope.header(&name, &value).map_err(|error| {
+                crate::ytdlp::staged_runtime_failure("format_discovery", error.to_string())
+            })?;
+        }
+        options.scope = Some(scope);
+    }
     let result = client
         .extract_result_unselected_with_options(url, options)
         .map_err(|error| map_native_error(error, &interrupt, "format_discovery"))?;
     let mut formats = Vec::new();
     for info in result.into_entries() {
         for format in info.formats {
-            if format.vcodec.as_deref() == Some("none") {
-                continue;
-            }
             let format_id = if format.acodec.as_deref() == Some("none") {
                 format!("{}+bestaudio/{}", format.format_id, format.format_id)
             } else {
@@ -557,7 +601,11 @@ fn discover_formats(url: &str, interrupt: Interrupt) -> Result<Vec<YtDlpFormat>,
                 .resolution
                 .as_deref()
                 .or(format.format_note.as_deref())
-                .unwrap_or("Video")
+                .unwrap_or(if format.vcodec.as_deref() == Some("none") {
+                    "Audio only"
+                } else {
+                    "Video"
+                })
                 .to_owned();
             if format.acodec.as_deref() == Some("none") {
                 label.push_str(" + audio");
@@ -576,6 +624,13 @@ fn discover_formats(url: &str, interrupt: Interrupt) -> Result<Vec<YtDlpFormat>,
                 }),
                 title: Some(info.title.clone()),
                 platform: Some(info.extractor_key.clone()),
+                video_codec: format.vcodec.clone(),
+                audio_codec: format.acodec.clone(),
+                width: format.width,
+                height: format.height,
+                fps: format.fps.map(|fps| fps.as_f64()),
+                bitrate: format.tbr.and_then(bits_per_second),
+                duration: info.metadata.duration.map(|duration| duration.as_f64()),
             });
             if formats.len() == MAX_DISCOVERED_FORMATS {
                 return Ok(formats);
@@ -588,11 +643,27 @@ fn discover_formats(url: &str, interrupt: Interrupt) -> Result<Vec<YtDlpFormat>,
     Ok(formats)
 }
 
-fn native_client() -> Result<YoutubeDl, YtDlpError> {
+fn native_client(cookie_file: Option<PathBuf>) -> Result<YoutubeDl, YtDlpError> {
     let mut options = YoutubeOptions::default();
     options.no_playlist = true;
-    YoutubeDl::with_youtube_options(options)
+    let cookies = cookie_file
+        .map(CookieJar::load)
+        .transpose()
+        .map_err(|error| YtDlpError::RuntimeFailure(error.to_string()))?
+        .map(std::sync::Arc::new);
+    let mut http = HttpOptions::default();
+    http.cookies = cookies;
+    YoutubeDl::with_options(options, http)
+        .map(|client| client.with_concurrent_fragments(16))
         .map_err(|error| YtDlpError::RuntimeFailure(error.to_string()))
+}
+
+fn bits_per_second(kilobits_per_second: f64) -> Option<u64> {
+    if !kilobits_per_second.is_finite() || kilobits_per_second < 0.0 {
+        return None;
+    }
+    let bits_per_second = kilobits_per_second * 1_000.0;
+    (bits_per_second <= u64::MAX as f64).then(|| bits_per_second.round() as u64)
 }
 
 fn safe_extension(extension: &str) -> &str {

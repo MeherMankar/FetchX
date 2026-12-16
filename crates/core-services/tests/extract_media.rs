@@ -70,6 +70,16 @@ impl YtDlpProcessRunner for StubDiscoveryRunner {
             }
         })
     }
+
+    fn discover_formats_with_options<'a>(
+        &'a self,
+        executable: &'a Path,
+        url: &'a str,
+        timeout: Duration,
+        _options: &'a fetchx_media_extractor::ytdlp::RunnerOptions<'a>,
+    ) -> YtDlpRunnerFuture<'a, Result<Vec<YtDlpFormat>, YtDlpError>> {
+        self.discover_formats(executable, url, timeout)
+    }
 }
 
 #[tokio::test]
@@ -187,6 +197,7 @@ async fn yt_dlp_discovery_precedes_generic_fallback_and_preserves_qualities()
                     file_size_bytes: None,
                     title: Some("Test video".to_owned()),
                     platform: Some("Test".to_owned()),
+                    ..YtDlpFormat::default()
                 })
                 .collect(),
         })),

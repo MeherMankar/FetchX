@@ -47,6 +47,8 @@ fn checksum_sidecar_path(destination: &Path) -> PathBuf {
 
 fn media_formats_to_dto(info: fetchx_media_extractor::MediaInfo) -> Vec<YtDlpFormatDto> {
     let title = info.title;
+    let platform = (!info.extractor_name.is_empty()).then_some(info.extractor_name);
+    let duration = info.duration;
     info.formats
         .into_iter()
         .map(|format| YtDlpFormatDto {
@@ -58,7 +60,15 @@ fn media_formats_to_dto(info: fetchx_media_extractor::MediaInfo) -> Vec<YtDlpFor
                 Some(format.ext)
             },
             title: Some(title.clone()),
-            platform: None,
+            platform: platform.clone(),
+            video_codec: format.video_codec,
+            audio_codec: format.audio_codec,
+            width: format.width,
+            height: format.height,
+            fps: format.fps,
+            bitrate: format.bitrate,
+            file_size_bytes: format.filesize,
+            duration,
         })
         .collect()
 }

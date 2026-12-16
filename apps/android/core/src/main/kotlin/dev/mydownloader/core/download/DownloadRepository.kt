@@ -8,6 +8,14 @@ data class YtDlpFormat(
     val extension: String?,
     val title: String? = null,
     val platform: String? = null,
+    val videoCodec: String? = null,
+    val audioCodec: String? = null,
+    val width: UInt? = null,
+    val height: UInt? = null,
+    val fps: Double? = null,
+    val bitrate: ULong? = null,
+    val fileSizeBytes: ULong? = null,
+    val duration: Double? = null,
 )
 
 data class DownloadBatchItem(

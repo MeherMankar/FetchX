@@ -119,14 +119,32 @@ pub struct YtDlpProgress {
     pub estimated_remaining_seconds: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, serde::Serialize)]
 pub struct YtDlpFormat {
     pub format_id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -299,6 +317,23 @@ pub trait YtDlpProcessRunner: Send + Sync {
         _timeout: Duration,
     ) -> YtDlpRunnerFuture<'a, Result<Vec<YtDlpFormat>, YtDlpError>> {
         Box::pin(async { Err(YtDlpError::FormatDiscoveryUnsupported) })
+    }
+
+    fn discover_formats_with_options<'a>(
+        &'a self,
+        executable: &'a Path,
+        url: &'a str,
+        timeout: Duration,
+        options: &'a fetchx_media_extractor::ytdlp::RunnerOptions<'a>,
+    ) -> YtDlpRunnerFuture<'a, Result<Vec<YtDlpFormat>, YtDlpError>> {
+        if options.cookie_file.is_some() || !options.extra_headers.is_empty() {
+            return Box::pin(async {
+                Err(YtDlpError::RuntimeFailure(
+                    "this yt-dlp runner does not support caller cookies or headers".to_owned(),
+                ))
+            });
+        }
+        self.discover_formats(executable, url, timeout)
     }
 }
 
@@ -1431,8 +1466,10 @@ pub fn parse_format_output(bytes: &[u8]) -> Result<Vec<YtDlpFormat>, YtDlpError>
 
     let mut discovered = Vec::new();
     for format in formats {
+        let has_video = codec_is_present(format.get("vcodec"));
+        let has_audio = codec_is_present(format.get("acodec"));
         if format.get("has_drm").and_then(serde_json::Value::as_bool) == Some(true)
-            || !codec_is_present(format.get("vcodec"))
+            || (!has_video && !has_audio)
         {
             continue;
         }
@@ -1448,10 +1485,10 @@ pub fn parse_format_output(bytes: &[u8]) -> Result<Vec<YtDlpFormat>, YtDlpError>
         if !is_valid_ytdlp_format_id(format_id) {
             continue;
         }
-        let format_id = if codec_is_present(format.get("acodec")) {
-            format_id.to_owned()
-        } else {
+        let format_id = if has_video && !has_audio {
             format!("{}+bestaudio/{}", format_id, format_id)
+        } else {
+            format_id.to_owned()
         };
 
         let extension = format
@@ -1470,7 +1507,7 @@ pub fn parse_format_output(bytes: &[u8]) -> Result<Vec<YtDlpFormat>, YtDlpError>
                 .filter(|value| !value.is_empty() && *value != "unknown")
                 .map(str::to_owned)
         });
-        let needs_audio_merge = !codec_is_present(format.get("acodec"));
+        let needs_audio_merge = has_video && !has_audio;
         let note = format
             .get("format_note")
             .and_then(serde_json::Value::as_str)
@@ -1485,7 +1522,13 @@ pub fn parse_format_output(bytes: &[u8]) -> Result<Vec<YtDlpFormat>, YtDlpError>
             });
         let mut label = resolution
             .or_else(|| note.map(str::to_owned))
-            .unwrap_or_else(|| "Video".to_owned());
+            .unwrap_or_else(|| {
+                if has_video {
+                    "Video".to_owned()
+                } else {
+                    "Audio only".to_owned()
+                }
+            });
         if needs_audio_merge {
             label.push_str(" + audio");
         }
@@ -1504,12 +1547,46 @@ pub fn parse_format_output(bytes: &[u8]) -> Result<Vec<YtDlpFormat>, YtDlpError>
             file_size_bytes,
             title: title.clone(),
             platform: platform.clone(),
+            video_codec: format
+                .get("vcodec")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            audio_codec: format
+                .get("acodec")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            width: format
+                .get("width")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok()),
+            height: format
+                .get("height")
+                .and_then(|value| {
+                    value
+                        .as_u64()
+                        .or_else(|| value.as_str().and_then(|s| s.parse::<u64>().ok()))
+                })
+                .and_then(|value| u32::try_from(value).ok()),
+            fps: format.get("fps").and_then(serde_json::Value::as_f64),
+            bitrate: format
+                .get("tbr")
+                .and_then(serde_json::Value::as_f64)
+                .and_then(kilobits_to_bits),
+            duration: value.get("duration").and_then(serde_json::Value::as_f64),
         });
         if discovered.len() == MAX_DISCOVERED_FORMATS {
             break;
         }
     }
     Ok(discovered)
+}
+
+fn kilobits_to_bits(kilobits_per_second: f64) -> Option<u64> {
+    if !kilobits_per_second.is_finite() || kilobits_per_second < 0.0 {
+        return None;
+    }
+    let bits_per_second = kilobits_per_second * 1_000.0;
+    (bits_per_second <= u64::MAX as f64).then(|| bits_per_second.round() as u64)
 }
 
 fn format_resolution_label(height: u64) -> String {
@@ -2728,6 +2805,7 @@ mod tests {
             file_size_bytes: Some(1_024),
             title: Some("test".to_owned()),
             platform: Some("test-site".to_owned()),
+            ..YtDlpFormat::default()
         }];
         let (engine, base, _) = fixture("https://example.test/watch", runner).await?;
 
@@ -2782,10 +2860,12 @@ mod tests {
     fn discovers_safe_combined_and_adaptive_video_formats() {
         let output = br#"{
             "title":"A sample video",
+            "duration":120.0,
             "extractor_key":"XHamster",
             "formats": [
                 {"format_id":"18","ext":"mp4","width":640,"height":360,
-                 "vcodec":"avc1","acodec":"mp4a","filesize":1048576},
+                 "vcodec":"avc1","acodec":"mp4a","fps":29.97,"tbr":1234.5,
+                 "filesize":1048576},
                 {"format_id":"140","ext":"m4a","vcodec":"none","acodec":"mp4a"},
                 {"format_id":"137","ext":"mp4","width":3840,"height":2160,
                  "vcodec":"avc1","acodec":"none"},
@@ -2794,16 +2874,25 @@ mod tests {
             ]
         }"#;
         let formats = parse_format_output(output).expect("valid format output");
-        assert_eq!(formats.len(), 2);
+        assert_eq!(formats.len(), 3);
         assert_eq!(formats[0].format_id, "18");
         assert_eq!(formats[0].label, "360p - mp4 - 1.0 MB");
         assert_eq!(formats[0].file_size_bytes, Some(1_048_576));
         assert_eq!(formats[0].title.as_deref(), Some("A sample video"));
         assert_eq!(formats[0].platform.as_deref(), Some("XHamster"));
-        assert_eq!(formats[1].format_id, "137+bestaudio/137");
-        assert_eq!(formats[1].label, "4K (2160p) + audio - mp4");
-        assert_eq!(formats[1].title.as_deref(), Some("A sample video"));
-        assert_eq!(formats[1].platform.as_deref(), Some("XHamster"));
+        assert_eq!(formats[0].video_codec.as_deref(), Some("avc1"));
+        assert_eq!(formats[0].audio_codec.as_deref(), Some("mp4a"));
+        assert_eq!(formats[0].width, Some(640));
+        assert_eq!(formats[0].height, Some(360));
+        assert_eq!(formats[0].fps, Some(29.97));
+        assert_eq!(formats[0].bitrate, Some(1_234_500));
+        assert_eq!(formats[0].duration, Some(120.0));
+        assert_eq!(formats[1].format_id, "140");
+        assert_eq!(formats[1].label, "Audio only - m4a");
+        assert_eq!(formats[2].format_id, "137+bestaudio/137");
+        assert_eq!(formats[2].label, "4K (2160p) + audio - mp4");
+        assert_eq!(formats[2].title.as_deref(), Some("A sample video"));
+        assert_eq!(formats[2].platform.as_deref(), Some("XHamster"));
     }
 
     #[test]

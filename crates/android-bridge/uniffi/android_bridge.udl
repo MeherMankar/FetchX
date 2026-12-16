@@ -34,6 +34,14 @@ dictionary YtDlpFormatDto {
     string? extension;
     string? title;
     string? platform;
+    string? video_codec;
+    string? audio_codec;
+    u32? width;
+    u32? height;
+    f64? fps;
+    u64? bitrate;
+    u64? file_size_bytes;
+    f64? duration;
 };
 
 enum YoutubePlayerClientDto {
