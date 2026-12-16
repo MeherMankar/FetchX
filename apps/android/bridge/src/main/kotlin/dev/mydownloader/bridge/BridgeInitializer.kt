@@ -45,7 +45,15 @@ object BridgeInitializer {
      * Initializes the Rust bridge and returns the [BridgeDownloadRepository]
      * that wraps it. Idempotent — subsequent calls return the existing instance.
      */
-    fun initialize(context: Context, ytDlpRuntime: YtDlpRuntime? = null): BridgeDownloadRepository {
+    fun initialize(
+        context: Context,
+        ytDlpRuntime: YtDlpRuntime? = null,
+        downloadSubtitles: Boolean = false,
+        subtitleLangs: String = "en",
+        embedMetadata: Boolean = false,
+        embedSubtitles: Boolean = false,
+        sponsorBlockRemove: String = "",
+    ): BridgeDownloadRepository {
         repository?.let { return it }
         synchronized(this) {
             repository?.let { return it }
@@ -95,6 +103,11 @@ object BridgeInitializer {
                 downloadsDir = dlDir.absolutePath,
                 runtimeDir = runtimeDir.absolutePath,
                 ytDlpExecutablePath = null,
+                downloadSubtitles = downloadSubtitles,
+                subtitleLangs = subtitleLangs,
+                embedMetadata = embedMetadata,
+                embedSubtitles = embedSubtitles,
+                sponsorblockRemove = sponsorBlockRemove,
                 ffmpegExecutablePath = ffmpegExecutablePath,
                 ffprobeExecutablePath = ffprobeExecutablePath,
                 ffmpegLibraryDirectory = nativeLibraryDirectory,

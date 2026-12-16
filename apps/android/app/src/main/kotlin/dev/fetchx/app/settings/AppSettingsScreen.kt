@@ -20,10 +20,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Divider
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,14 +49,14 @@ import dev.fetchx.app.service.FetchXDeviceAdminReceiver
 
 private val ACCENT_SWATCHES = listOf(
     null to "Default",
-    0xFF87CEEB.toLong() to "Sky",
-    0xFF4A90D9.toLong() to "Blue",
-    0xFF9B59B6.toLong() to "Purple",
-    0xFF294537.toLong() to "Green",
-    0xFFF39C12.toLong() to "Amber",
+    0xFF87CEEB to "Sky",
+    0xFF4A90D9 to "Blue",
+    0xFF9B59B6 to "Purple",
+    0xFF294537 to "Green",
+    0xFFF39C12 to "Amber",
     AppPreferences.ACCENT_RED to "Red",
-    0xFFFD79A8.toLong() to "Pink",
-    0xFF00B894.toLong() to "Teal",
+    0xFFFD79A8 to "Pink",
+    0xFF00B894 to "Teal",
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -67,6 +67,15 @@ fun AppSettingsScreen(onBack: () -> Unit) {
     // ── Subtitle state ────────────────────────────────────────────────────
     var subtitleEnabled by remember { mutableStateOf(AppPreferences.isSubtitleEnabled(context)) }
     var subtitleLangs by remember { mutableStateOf(AppPreferences.getSubtitleLangs(context)) }
+    var embedMetadata by remember {
+        mutableStateOf(AppPreferences.isMetadataEmbeddingEnabled(context))
+    }
+    var embedSubtitles by remember {
+        mutableStateOf(AppPreferences.isSubtitleEmbeddingEnabled(context))
+    }
+    var sponsorBlockCategories by remember {
+        mutableStateOf(AppPreferences.getSponsorBlockCategories(context))
+    }
 
     // ── Webhook state ─────────────────────────────────────────────────────
     var webhookEnabled by remember { mutableStateOf(AppPreferences.isWebhookEnabled(context)) }
@@ -92,7 +101,7 @@ fun AppSettingsScreen(onBack: () -> Unit) {
                 title = { Text("Settings") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
             )
@@ -137,7 +146,79 @@ fun AppSettingsScreen(onBack: () -> Unit) {
                 )
             }
 
-            Divider(modifier = Modifier.padding(vertical = 8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Embed metadata", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Write the extracted title and description into supported media files.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = embedMetadata,
+                    onCheckedChange = {
+                        embedMetadata = it
+                        AppPreferences.setMetadataEmbeddingEnabled(context, it)
+                    },
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Embed subtitles", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Download and add subtitle tracks to MP4 or Matroska files.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = embedSubtitles,
+                    onCheckedChange = {
+                        embedSubtitles = it
+                        AppPreferences.setSubtitleEmbeddingEnabled(context, it)
+                    },
+                )
+            }
+            OutlinedTextField(
+                value = sponsorBlockCategories,
+                onValueChange = { value ->
+                    sponsorBlockCategories = value
+                    AppPreferences.setSponsorBlockCategories(context, value)
+                },
+                label = { Text("SponsorBlock categories to remove") },
+                placeholder = { Text("sponsor,intro") },
+                supportingText = {
+                    if (AppPreferences.isValidSponsorBlockCategories(sponsorBlockCategories)) {
+                        Text(
+                            "Comma-separated: sponsor, intro, outro, selfpromo, preview, filler, interaction, music_offtopic, poi_highlight.",
+                        )
+                    } else {
+                        Text(
+                            "Use valid, unique category names separated by commas.",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                },
+                isError = !AppPreferences.isValidSponsorBlockCategories(sponsorBlockCategories),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "yt-dlp settings take effect after restarting FetchX.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             // ── Accent color picker ───────────────────────────────────────
             Text("Accent color", style = MaterialTheme.typography.titleMedium)
@@ -178,7 +259,7 @@ fun AppSettingsScreen(onBack: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Divider(modifier = Modifier.padding(vertical = 8.dp))
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             // ── Post-queue action ─────────────────────────────────────────
             Text("After queue finishes", style = MaterialTheme.typography.titleMedium)
@@ -240,7 +321,7 @@ fun AppSettingsScreen(onBack: () -> Unit) {
                 }
             }
 
-            Divider(modifier = Modifier.padding(vertical = 8.dp))
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             // ── Webhook settings ──────────────────────────────────────────
             Text("Webhooks", style = MaterialTheme.typography.titleMedium)
@@ -302,7 +383,7 @@ fun AppSettingsScreen(onBack: () -> Unit) {
                 )
             }
 
-            Divider(modifier = Modifier.padding(vertical = 8.dp))
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             // ── UPnP / Torrent settings ───────────────────────────────────
             Text("Torrent", style = MaterialTheme.typography.titleMedium)

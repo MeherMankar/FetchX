@@ -19,4 +19,13 @@ class AppPreferencesTest {
             AppPreferences.normalizeAccentColor(0xFF4A90D9L),
         )
     }
+
+    @Test
+    fun sponsorBlockCategoriesAcceptOnlyKnownUniqueCategories() {
+        assertEquals(true, AppPreferences.isValidSponsorBlockCategories(""))
+        assertEquals(true, AppPreferences.isValidSponsorBlockCategories("sponsor, intro"))
+        assertEquals(false, AppPreferences.isValidSponsorBlockCategories("sponsor,unknown"))
+        assertEquals(false, AppPreferences.isValidSponsorBlockCategories("sponsor,sponsor"))
+        assertEquals(false, AppPreferences.isValidSponsorBlockCategories("sponsor,"))
+    }
 }

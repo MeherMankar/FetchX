@@ -16,6 +16,11 @@ dictionary CoreConfig {
     string downloads_dir;
     string runtime_dir;
     string? yt_dlp_executable_path;
+    boolean download_subtitles;
+    string subtitle_langs;
+    boolean embed_metadata;
+    boolean embed_subtitles;
+    string sponsorblock_remove;
     string? ffmpeg_executable_path;
     string? ffprobe_executable_path;
     string? ffmpeg_library_directory;

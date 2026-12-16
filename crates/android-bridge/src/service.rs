@@ -332,6 +332,11 @@ impl DownloadService {
                 engine_config.yt_dlp.enabled = true;
                 engine_config.yt_dlp.executable_path = Some(PathBuf::from(path));
             }
+            engine_config.yt_dlp.download_subtitles = config.download_subtitles;
+            engine_config.yt_dlp.subtitle_langs = config.subtitle_langs;
+            engine_config.yt_dlp.embed_metadata = config.embed_metadata;
+            engine_config.yt_dlp.embed_subtitles = config.embed_subtitles;
+            engine_config.yt_dlp.sponsorblock_remove = config.sponsorblock_remove;
             engine_config.native_torrent.enabled = true;
             engine_config.native_torrent.listen_port = 0;
             // Use app-private storage; std::env::temp_dir() may resolve to
@@ -1016,8 +1021,6 @@ impl DownloadService {
     // ── New parity features ───────────────────────────────────────────────
 
     /// Add a media download, optionally writing subtitles.
-    /// Subtitle flags are stored as metadata; yt-dlp args are injected via
-    /// the extra-args mechanism if the core supports it, otherwise silently ignored.
     #[expect(
         clippy::too_many_arguments,
         reason = "This UniFFI method mirrors the existing Android bridge contract."
@@ -1030,11 +1033,15 @@ impl DownloadService {
         priority: DownloadPriorityDto,
         format_id: Option<String>,
         audio_format: Option<String>,
-        _download_subtitles: bool,
-        _subtitle_langs: String,
+        download_subtitles: bool,
+        subtitle_langs: String,
     ) -> Result<String, MobileApiError> {
-        // Delegate to the existing add_media_download; subtitle injection via
-        // yt-dlp is a bridge concern when the core provides extra-arg support.
+        if download_subtitles || subtitle_langs != "en" {
+            return Err(MobileApiError::Validation(
+                "Per-download subtitle overrides cannot be persisted yet; configure app-wide subtitle settings instead."
+                    .to_owned(),
+            ));
+        }
         self.add_media_download(
             url,
             filename,
@@ -1759,6 +1766,11 @@ mod tests {
             downloads_dir: dir.path().join("downloads").to_string_lossy().into_owned(),
             runtime_dir: dir.path().join("runtime").to_string_lossy().into_owned(),
             yt_dlp_executable_path: None,
+            download_subtitles: false,
+            subtitle_langs: "en".to_owned(),
+            embed_metadata: false,
+            embed_subtitles: false,
+            sponsorblock_remove: String::new(),
             ffmpeg_executable_path: None,
             ffprobe_executable_path: None,
             ffmpeg_library_directory: None,
@@ -2190,6 +2202,28 @@ mod tests {
                 Some("mp3".to_owned()),
             ),
             Err(MobileApiError::Validation(_))
+        ));
+        svc.shutdown();
+    }
+
+    #[test]
+    fn add_media_download_rejects_unpersisted_subtitle_overrides() {
+        let (config, dir) = make_config();
+        let svc = DownloadService::new(config, None).expect("service creation failed");
+
+        assert!(matches!(
+            svc.add_media_download_with_subtitles(
+                "https://www.youtube.com/watch?v=example".to_owned(),
+                "video.mp4".to_owned(),
+                dir.path().join("video.mp4").to_string_lossy().into_owned(),
+                DownloadPriorityDto::Normal,
+                None,
+                None,
+                true,
+                "en".to_owned(),
+            ),
+            Err(MobileApiError::Validation(message))
+                if message.contains("cannot be persisted")
         ));
         svc.shutdown();
     }

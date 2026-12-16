@@ -14,6 +14,9 @@ object AppPreferences {
     // Keys
     private const val KEY_SUBTITLE_ENABLED = "subtitle_enabled"
     private const val KEY_SUBTITLE_LANGS = "subtitle_langs"
+    private const val KEY_EMBED_METADATA = "ytdlp_embed_metadata"
+    private const val KEY_EMBED_SUBTITLES = "ytdlp_embed_subtitles"
+    private const val KEY_SPONSORBLOCK_REMOVE = "ytdlp_sponsorblock_remove"
     private const val KEY_ACCENT_COLOR_ARGB = "accent_color_argb"
     private const val KEY_POST_QUEUE_ACTION = "post_queue_action"
     private const val KEY_WEBHOOK_ENABLED = "webhook_enabled"
@@ -49,6 +52,47 @@ object AppPreferences {
 
     fun setSubtitleLangs(context: Context, langs: String) {
         prefs(context).edit().putString(KEY_SUBTITLE_LANGS, langs).apply()
+    }
+
+    fun isMetadataEmbeddingEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_EMBED_METADATA, false)
+
+    fun setMetadataEmbeddingEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_EMBED_METADATA, enabled).apply()
+    }
+
+    fun isSubtitleEmbeddingEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_EMBED_SUBTITLES, false)
+
+    fun setSubtitleEmbeddingEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_EMBED_SUBTITLES, enabled).apply()
+    }
+
+    fun getSponsorBlockCategories(context: Context): String =
+        prefs(context).getString(KEY_SPONSORBLOCK_REMOVE, "") ?: ""
+
+    fun setSponsorBlockCategories(context: Context, categories: String): Boolean {
+        if (!isValidSponsorBlockCategories(categories)) return false
+        prefs(context).edit().putString(KEY_SPONSORBLOCK_REMOVE, categories.trim()).apply()
+        return true
+    }
+
+    internal fun isValidSponsorBlockCategories(value: String): Boolean {
+        if (value.isBlank()) return true
+        if (value.length > 256) return false
+        val categories = value.split(',').map(String::trim)
+        val allowed = setOf(
+            "sponsor",
+            "intro",
+            "outro",
+            "selfpromo",
+            "preview",
+            "filler",
+            "interaction",
+            "music_offtopic",
+            "poi_highlight",
+        )
+        return categories.all { it in allowed } && categories.distinct().size == categories.size
     }
 
     // ── Accent color ──────────────────────────────────────────────────────

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import dev.fetchx.app.service.DownloadForegroundService
+import dev.fetchx.app.settings.AppPreferences
 import dev.fetchx.bridge.BridgeInitializer
 import dev.fetchx.browser.GeckoRuntimeHolder
 import kotlinx.coroutines.CoroutineScope
@@ -46,7 +47,15 @@ class FetchXApp : Application() {
         Log.i(TAG, "Using FetchX's native Rust yt-dlp engine")
         Log.i(TAG, "Calling BridgeInitializer.initialize")
         try {
-            BridgeInitializer.initialize(this, null)
+            BridgeInitializer.initialize(
+                context = this,
+                ytDlpRuntime = null,
+                downloadSubtitles = AppPreferences.isSubtitleEnabled(this),
+                subtitleLangs = AppPreferences.getSubtitleLangs(this),
+                embedMetadata = AppPreferences.isMetadataEmbeddingEnabled(this),
+                embedSubtitles = AppPreferences.isSubtitleEmbeddingEnabled(this),
+                sponsorBlockRemove = AppPreferences.getSponsorBlockCategories(this),
+            )
         } catch (it: Throwable) {
             Log.e(TAG, "Bridge initialization failed — app will degrade gracefully: $it", it)
         }
