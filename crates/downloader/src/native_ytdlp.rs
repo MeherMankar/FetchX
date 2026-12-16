@@ -9,8 +9,8 @@ use std::{
 use fetchx_models::YtDlpAudioFormat;
 use tokio::sync::{mpsc, watch};
 use yt_dlp_rs::{
-    DownloadControl, DownloadOptions, Error as NativeYtDlpError, ExtractionOptions, Interrupt,
-    YoutubeDl, YoutubeOptions,
+    DownloadControl, DownloadOptions, Error as NativeYtDlpError, ExtractResult, ExtractionOptions,
+    Interrupt, VideoInfo, YoutubeDl, YoutubeOptions,
 };
 
 use crate::{
@@ -21,6 +21,7 @@ use crate::{
 const NATIVE_VERSION: &str = "yt-dlp-rs 1.0.0-rc.2 (yt-dlp 2026.10.26)";
 const MAX_DISCOVERED_FORMATS: usize = 100;
 const PROGRESS_PREFIX: &str = "FETCHX_PROGRESS|";
+const MAX_EXPIRED_URL_REFRESHES: usize = 1;
 
 #[derive(Clone, Debug)]
 struct NativeYtDlpRequest {
@@ -266,46 +267,10 @@ fn run_request(
 ) -> Result<Option<(PathBuf, PathBuf)>, YtDlpError> {
     let client = native_client()
         .map_err(|error| crate::ytdlp::staged_runtime_failure("extraction", error.to_string()))?;
-    let mut extraction_options = ExtractionOptions::default();
-    extraction_options.interrupt = Some(interrupt.clone());
-    let extraction = client
-        .extract_result_unselected_with_options(&request.url, extraction_options)
-        .map_err(|error| map_native_error(error, &interrupt, "extraction"))?;
-
     let selectors = selectors_for_request(request.format.as_deref(), request.audio_format);
-    let mut selected = Vec::new();
-    for selector in selectors {
-        let mut result = extraction.clone();
-        client
-            .select_result(&mut result, selector.as_deref())
-            .map_err(|error| map_native_error(error, &interrupt, "format_selection"))?;
-        selected.extend(result.into_entries());
-    }
+    let extraction = extract_unselected(&client, &request.url, &interrupt)?;
+    let mut streams = select_streams(&client, &extraction, &selectors, &interrupt)?;
 
-    if selected.is_empty() || selected.len() > 2 {
-        return Err(YtDlpError::NativePostprocessingUnsupported);
-    }
-
-    let mut streams = Vec::new();
-    for mut info in selected {
-        if info.requested_formats.is_empty() {
-            streams.push(info);
-        } else {
-            let requested_formats = std::mem::take(&mut info.requested_formats);
-            for format in requested_formats {
-                let mut stream = info.clone();
-                stream.formats = vec![format];
-                stream.requested_formats.clear();
-                stream
-                    .select_format(Some("best"))
-                    .map_err(|error| map_native_error(error, &interrupt, "format_selection"))?;
-                streams.push(stream);
-            }
-        }
-    }
-    if !(1..=2).contains(&streams.len()) {
-        return Err(YtDlpError::NativePostprocessingUnsupported);
-    }
     if request.audio_format == Some(YtDlpAudioFormat::M4a)
         && !streams[0].ext.eq_ignore_ascii_case("m4a")
     {
@@ -313,64 +278,89 @@ fn run_request(
     }
 
     let mut downloaded = 0_u64;
-    let expected_sizes = streams
-        .iter()
-        .map(|stream| {
-            stream.formats.iter().find_map(|format| {
-                format.filesize.or_else(|| {
-                    format
-                        .extra
-                        .get("filesize_approx")
-                        .and_then(serde_json::Value::as_u64)
-                })
-            })
-        })
-        .collect::<Vec<_>>();
-    for (index, info) in streams.iter().enumerate() {
+    let mut expected_sizes = streams.iter().map(expected_stream_size).collect::<Vec<_>>();
+    for index in 0..streams.len() {
         if interrupt.is_requested() {
             return Err(YtDlpError::ProcessFailure { code: Some(130) });
         }
-        let extension = safe_extension(&info.ext);
-        let path = request
-            .workspace
-            .join(format!("native-stream-{index}.{extension}"));
-        let mut options = DownloadOptions::default();
-        options.rate_limit = request.rate_limit;
-        options.overwrite = true;
-        let mut control = DownloadControl::default();
-        control.interrupt = Some(interrupt.clone());
-        let event_sender = events.clone();
-        let future_stream_sizes = expected_sizes[index + 1..]
-            .iter()
-            .try_fold(0_u64, |total, size| total.checked_add((*size)?));
-        let mut last_sample = (0_u64, Instant::now());
-        let progress = client.download_with_control(info, &path, options, &control, |progress| {
-            let cumulative = downloaded.saturating_add(progress.downloaded_bytes);
-            let current_total = progress
-                .total_bytes
-                .or(progress.total_bytes_estimate)
-                .or(expected_sizes[index]);
-            let total = current_total
-                .zip(future_stream_sizes)
-                .and_then(|(current, future)| downloaded.checked_add(current)?.checked_add(future))
-                .map(|total| total.max(cumulative));
-            let now = Instant::now();
-            let elapsed_seconds = now.duration_since(last_sample.1).as_secs_f64();
-            let delta = progress.downloaded_bytes.saturating_sub(last_sample.0);
-            let speed = (elapsed_seconds > 0.0 && delta > 0)
-                .then(|| (delta as f64 / elapsed_seconds).min(u64::MAX as f64) as u64);
-            last_sample = (progress.downloaded_bytes, now);
-            let line = native_progress_line(cumulative, total, speed);
-            if event_sender
-                .blocking_send(YtDlpRunnerEvent::ProgressLine(line))
-                .is_err()
-            {
-                return ControlFlow::Break(());
-            }
-            ControlFlow::Continue(())
-        });
+        let mut info = streams[index].clone();
+        let mut refresh_attempts = 0;
+        let mut stream_high_water = 0_u64;
 
-        let size = progress.map_err(|error| map_native_error(error, &interrupt, "transfer"))?;
+        let size = loop {
+            if interrupt.is_requested() {
+                return Err(YtDlpError::ProcessFailure { code: Some(130) });
+            }
+            let extension = safe_extension(&info.ext);
+            let path = request
+                .workspace
+                .join(format!("native-stream-{index}.{extension}"));
+            let mut options = DownloadOptions::default();
+            options.rate_limit = request.rate_limit;
+            options.overwrite = true;
+            let mut control = DownloadControl::default();
+            control.interrupt = Some(interrupt.clone());
+            let event_sender = events.clone();
+            let future_stream_sizes = expected_sizes[index + 1..]
+                .iter()
+                .try_fold(0_u64, |total, size| total.checked_add((*size)?));
+            let mut last_sample = (0_u64, Instant::now());
+            let progress =
+                client.download_with_control(&info, &path, options, &control, |progress| {
+                    stream_high_water = stream_high_water.max(progress.downloaded_bytes);
+                    let cumulative = downloaded.saturating_add(stream_high_water);
+                    let current_total = progress
+                        .total_bytes
+                        .or(progress.total_bytes_estimate)
+                        .or(expected_sizes[index]);
+                    let total = current_total
+                        .zip(future_stream_sizes)
+                        .and_then(|(current, future)| {
+                            downloaded.checked_add(current)?.checked_add(future)
+                        })
+                        .map(|total| total.max(cumulative));
+                    let now = Instant::now();
+                    let elapsed_seconds = now.duration_since(last_sample.1).as_secs_f64();
+                    let delta = progress.downloaded_bytes.saturating_sub(last_sample.0);
+                    let speed = (elapsed_seconds > 0.0 && delta > 0)
+                        .then(|| (delta as f64 / elapsed_seconds).min(u64::MAX as f64) as u64);
+                    last_sample = (progress.downloaded_bytes, now);
+                    let line = native_progress_line(cumulative, total, speed);
+                    if event_sender
+                        .blocking_send(YtDlpRunnerEvent::ProgressLine(line))
+                        .is_err()
+                    {
+                        return ControlFlow::Break(());
+                    }
+                    ControlFlow::Continue(())
+                });
+
+            match progress {
+                Ok(size) => break size,
+                Err(error)
+                    if refresh_attempts < MAX_EXPIRED_URL_REFRESHES
+                        && is_expired_media_url_error(&error) =>
+                {
+                    refresh_attempts += 1;
+                    let fresh_extraction = extract_unselected(&client, &request.url, &interrupt)?;
+                    let fresh_streams =
+                        select_streams(&client, &fresh_extraction, &selectors, &interrupt)?;
+                    if fresh_streams.len() != expected_sizes.len()
+                        || (request.audio_format == Some(YtDlpAudioFormat::M4a)
+                            && !fresh_streams[0].ext.eq_ignore_ascii_case("m4a"))
+                    {
+                        return Err(crate::ytdlp::staged_runtime_failure(
+                            "format_selection",
+                            "refreshed media extraction changed the selected tracks".to_owned(),
+                        ));
+                    }
+                    streams = fresh_streams;
+                    expected_sizes = streams.iter().map(expected_stream_size).collect();
+                    info = streams[index].clone();
+                }
+                Err(error) => return Err(map_native_error(error, &interrupt, "transfer")),
+            }
+        };
         downloaded = downloaded.saturating_add(size);
     }
 
@@ -385,6 +375,80 @@ fn run_request(
         None
     };
     Ok(audio_conversion)
+}
+
+fn extract_unselected(
+    client: &YoutubeDl,
+    url: &str,
+    interrupt: &Interrupt,
+) -> Result<ExtractResult, YtDlpError> {
+    let mut options = ExtractionOptions::default();
+    options.interrupt = Some(interrupt.clone());
+    client
+        .extract_result_unselected_with_options(url, options)
+        .map_err(|error| map_native_error(error, interrupt, "extraction"))
+}
+
+fn select_streams(
+    client: &YoutubeDl,
+    extraction: &ExtractResult,
+    selectors: &[Option<String>],
+    interrupt: &Interrupt,
+) -> Result<Vec<VideoInfo>, YtDlpError> {
+    let mut selected = Vec::new();
+    for selector in selectors {
+        let mut result = extraction.clone();
+        client
+            .select_result(&mut result, selector.as_deref())
+            .map_err(|error| map_native_error(error, interrupt, "format_selection"))?;
+        selected.extend(result.into_entries());
+    }
+    if selected.is_empty() || selected.len() > 2 {
+        return Err(YtDlpError::NativePostprocessingUnsupported);
+    }
+    let mut streams = Vec::new();
+    for mut info in selected {
+        if info.requested_formats.is_empty() {
+            streams.push(info);
+        } else {
+            let requested_formats = std::mem::take(&mut info.requested_formats);
+            for format in requested_formats {
+                let mut stream = info.clone();
+                stream.formats = vec![format];
+                stream.requested_formats.clear();
+                stream
+                    .select_format(Some("best"))
+                    .map_err(|error| map_native_error(error, interrupt, "format_selection"))?;
+                streams.push(stream);
+            }
+        }
+    }
+    if !(1..=2).contains(&streams.len()) {
+        return Err(YtDlpError::NativePostprocessingUnsupported);
+    }
+    Ok(streams)
+}
+
+fn expected_stream_size(info: &VideoInfo) -> Option<u64> {
+    info.formats.iter().find_map(|format| {
+        format.filesize.or_else(|| {
+            format
+                .extra
+                .get("filesize_approx")
+                .and_then(serde_json::Value::as_u64)
+        })
+    })
+}
+
+fn is_expired_media_url_error(error: &NativeYtDlpError) -> bool {
+    match error {
+        NativeYtDlpError::HttpStatus { status, .. } => matches!(*status, 401 | 403 | 404 | 410),
+        NativeYtDlpError::RetriesExhausted { source, .. }
+        | NativeYtDlpError::FragmentUnavailable { source, .. }
+        | NativeYtDlpError::ExtractorRequest { source, .. }
+        | NativeYtDlpError::Webpage { source, .. } => is_expired_media_url_error(source),
+        _ => false,
+    }
 }
 
 fn native_progress_line(
@@ -570,6 +634,41 @@ fn map_audio_conversion_error(error: FfmpegError) -> YtDlpError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn http_status(status: u16) -> NativeYtDlpError {
+        NativeYtDlpError::HttpStatus {
+            status,
+            reason: "fixture".to_owned(),
+            redirect_loop: false,
+        }
+    }
+
+    #[test]
+    fn refreshes_media_urls_for_expiration_statuses_in_wrapped_errors() {
+        for status in [401, 403, 404, 410] {
+            assert!(is_expired_media_url_error(&http_status(status)));
+        }
+
+        let wrapped = NativeYtDlpError::RetriesExhausted {
+            text: "request failed".to_owned(),
+            retries: 3,
+            source: Box::new(NativeYtDlpError::FragmentUnavailable {
+                index: 4,
+                source: Box::new(http_status(403)),
+            }),
+        };
+        assert!(is_expired_media_url_error(&wrapped));
+    }
+
+    #[test]
+    fn does_not_refresh_media_urls_for_other_transfer_failures() {
+        for status in [400, 408, 429, 500, 503] {
+            assert!(!is_expired_media_url_error(&http_status(status)));
+        }
+        assert!(!is_expired_media_url_error(&NativeYtDlpError::Reported(
+            "network request failed".to_owned()
+        )));
+    }
 
     #[test]
     fn splits_only_top_level_format_alternatives() {

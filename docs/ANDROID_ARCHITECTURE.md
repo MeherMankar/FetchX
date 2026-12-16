@@ -235,6 +235,10 @@ not provide a reliable total or speed sample, the corresponding value remains
 indeterminate. Failed jobs retain safe stage-specific messages for extraction, format
 selection, transfer, audio conversion, and media merging; raw source URLs and credentials
 are not included in those persisted messages.
+If a selected media URL fails with an expiry-like HTTP status (401, 403, 404, or 410),
+the native runner re-extracts the page once, reselects the same tracks, and retries with
+fresh format metadata and request headers. This refresh is bounded, does not retry other
+transfer failures, and keeps displayed download progress from moving backward.
 
 Format discovery also returns yt-dlp's video title and extractor/platform metadata.
 The Android browser uses these with the selected quality label to name downloads
