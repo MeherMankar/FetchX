@@ -489,26 +489,35 @@ impl FfmpegProcessor {
             let _ = tokio::fs::remove_file(&temporary).await;
             return Err(FfmpegError::OutputTooLarge);
         }
-        match tokio::fs::hard_link(&temporary, &destination).await {
-            Ok(()) => {}
+        let hard_linked = match tokio::fs::hard_link(&temporary, &destination).await {
+            Ok(()) => true,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 let _ = tokio::fs::remove_file(&temporary).await;
                 return Err(FfmpegError::DestinationExists);
             }
             Err(error) => {
-                let _ = tokio::fs::remove_file(&temporary).await;
-                return Err(FfmpegError::ProcessStart {
-                    tool: "ffmpeg output publication",
-                    message: error.to_string(),
-                });
+                if let Err(rename_error) = tokio::fs::rename(&temporary, &destination).await {
+                    let _ = tokio::fs::remove_file(&temporary).await;
+                    return Err(FfmpegError::ProcessStart {
+                        tool: "ffmpeg output publication",
+                        message: format!(
+                            "hard link failed [{}]: {error}; rename failed [{}]: {rename_error}",
+                            error.kind(),
+                            rename_error.kind()
+                        ),
+                    });
+                }
+                false
             }
-        }
-        tokio::fs::remove_file(&temporary)
-            .await
-            .map_err(|error| FfmpegError::ProcessStart {
-                tool: "ffmpeg temporary output cleanup",
-                message: error.to_string(),
+        };
+        if hard_linked {
+            tokio::fs::remove_file(&temporary).await.map_err(|error| {
+                FfmpegError::ProcessStart {
+                    tool: "ffmpeg temporary output cleanup",
+                    message: error.to_string(),
+                }
             })?;
+        }
         Ok(MediaProcessOutput {
             destination,
             size_bytes,

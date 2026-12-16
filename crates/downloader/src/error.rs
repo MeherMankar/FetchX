@@ -228,6 +228,44 @@ impl DownloadEngineError {
                 "FFmpeg or FFprobe is unavailable. Install the media tools or configure their paths, then retry."
                     .to_owned(),
             ),
+            Self::YtDlp(YtDlpError::RuntimeFailure(message))
+                if crate::ytdlp::staged_runtime_failure_code(message)
+                    == Some("media_extraction_failed") =>
+            {
+                (
+                    DownloadErrorCode::Engine,
+                    "Media page could not be read; it may require sign-in or be unsupported.".to_owned(),
+                )
+            }
+            Self::YtDlp(YtDlpError::RuntimeFailure(message))
+                if crate::ytdlp::staged_runtime_failure_code(message)
+                    == Some("format_selection_failed") =>
+            {
+                (
+                    DownloadErrorCode::Engine,
+                    "Selected format is unavailable. Choose another quality and retry.".to_owned(),
+                )
+            }
+            Self::YtDlp(YtDlpError::RuntimeFailure(message))
+                if crate::ytdlp::staged_runtime_failure_code(message)
+                    == Some("media_transfer_failed") =>
+            {
+                (
+                    DownloadErrorCode::Engine,
+                    "Media transfer failed. Check your connection or source access, then retry."
+                        .to_owned(),
+                )
+            }
+            Self::YtDlp(YtDlpError::RuntimeFailure(message))
+                if crate::ytdlp::staged_runtime_failure_code(message)
+                    == Some("audio_conversion_failed") =>
+            {
+                (
+                    DownloadErrorCode::Engine,
+                    "Audio downloaded, but FFmpeg conversion to the requested format failed."
+                        .to_owned(),
+                )
+            }
             Self::YtDlp(_) => (
                 DownloadErrorCode::Engine,
                 "The media download could not be completed. Check the URL and try again."

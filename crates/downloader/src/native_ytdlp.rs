@@ -3,7 +3,7 @@ use std::{
     fs,
     ops::ControlFlow,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use fetchx_models::YtDlpAudioFormat;
@@ -120,10 +120,10 @@ impl YtDlpProcessRunner for NativeYtDlpProcessRunner {
                 processor
                     .process(request, stop.clone())
                     .await
-                    .map_err(map_ffmpeg_error)?;
-                tokio::fs::remove_file(source)
-                    .await
-                    .map_err(|error| YtDlpError::RuntimeFailure(error.to_string()))?;
+                    .map_err(map_audio_conversion_error)?;
+                tokio::fs::remove_file(source).await.map_err(|error| {
+                    crate::ytdlp::staged_runtime_failure("audio_conversion", error.to_string())
+                })?;
             }
             Ok(YtDlpProcessExit {
                 success: true,
@@ -264,12 +264,13 @@ fn run_request(
     interrupt: Interrupt,
     events: mpsc::Sender<YtDlpRunnerEvent>,
 ) -> Result<Option<(PathBuf, PathBuf)>, YtDlpError> {
-    let client = native_client()?;
+    let client = native_client()
+        .map_err(|error| crate::ytdlp::staged_runtime_failure("extraction", error.to_string()))?;
     let mut extraction_options = ExtractionOptions::default();
     extraction_options.interrupt = Some(interrupt.clone());
     let extraction = client
         .extract_result_unselected_with_options(&request.url, extraction_options)
-        .map_err(|error| map_native_error(error, &interrupt))?;
+        .map_err(|error| map_native_error(error, &interrupt, "extraction"))?;
 
     let selectors = selectors_for_request(request.format.as_deref(), request.audio_format);
     let mut selected = Vec::new();
@@ -277,7 +278,7 @@ fn run_request(
         let mut result = extraction.clone();
         client
             .select_result(&mut result, selector.as_deref())
-            .map_err(|error| map_native_error(error, &interrupt))?;
+            .map_err(|error| map_native_error(error, &interrupt, "format_selection"))?;
         selected.extend(result.into_entries());
     }
 
@@ -297,7 +298,7 @@ fn run_request(
                 stream.requested_formats.clear();
                 stream
                     .select_format(Some("best"))
-                    .map_err(|error| map_native_error(error, &interrupt))?;
+                    .map_err(|error| map_native_error(error, &interrupt, "format_selection"))?;
                 streams.push(stream);
             }
         }
@@ -312,6 +313,19 @@ fn run_request(
     }
 
     let mut downloaded = 0_u64;
+    let expected_sizes = streams
+        .iter()
+        .map(|stream| {
+            stream.formats.iter().find_map(|format| {
+                format.filesize.or_else(|| {
+                    format
+                        .extra
+                        .get("filesize_approx")
+                        .and_then(serde_json::Value::as_u64)
+                })
+            })
+        })
+        .collect::<Vec<_>>();
     for (index, info) in streams.iter().enumerate() {
         if interrupt.is_requested() {
             return Err(YtDlpError::ProcessFailure { code: Some(130) });
@@ -326,9 +340,27 @@ fn run_request(
         let mut control = DownloadControl::default();
         control.interrupt = Some(interrupt.clone());
         let event_sender = events.clone();
+        let future_stream_sizes = expected_sizes[index + 1..]
+            .iter()
+            .try_fold(0_u64, |total, size| total.checked_add((*size)?));
+        let mut last_sample = (0_u64, Instant::now());
         let progress = client.download_with_control(info, &path, options, &control, |progress| {
             let cumulative = downloaded.saturating_add(progress.downloaded_bytes);
-            let line = format!("{PROGRESS_PREFIX}NA|{cumulative}|NA|NA|NA|NA");
+            let current_total = progress
+                .total_bytes
+                .or(progress.total_bytes_estimate)
+                .or(expected_sizes[index]);
+            let total = current_total
+                .zip(future_stream_sizes)
+                .and_then(|(current, future)| downloaded.checked_add(current)?.checked_add(future))
+                .map(|total| total.max(cumulative));
+            let now = Instant::now();
+            let elapsed_seconds = now.duration_since(last_sample.1).as_secs_f64();
+            let delta = progress.downloaded_bytes.saturating_sub(last_sample.0);
+            let speed = (elapsed_seconds > 0.0 && delta > 0)
+                .then(|| (delta as f64 / elapsed_seconds).min(u64::MAX as f64) as u64);
+            last_sample = (progress.downloaded_bytes, now);
+            let line = native_progress_line(cumulative, total, speed);
             if event_sender
                 .blocking_send(YtDlpRunnerEvent::ProgressLine(line))
                 .is_err()
@@ -337,7 +369,8 @@ fn run_request(
             }
             ControlFlow::Continue(())
         });
-        let size = progress.map_err(|error| map_native_error(error, &interrupt))?;
+
+        let size = progress.map_err(|error| map_native_error(error, &interrupt, "transfer"))?;
         downloaded = downloaded.saturating_add(size);
     }
 
@@ -352,6 +385,38 @@ fn run_request(
         None
     };
     Ok(audio_conversion)
+}
+
+fn native_progress_line(
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    speed_bytes_per_second: Option<u64>,
+) -> String {
+    let percentage = total_bytes
+        .filter(|total| *total > 0)
+        .map(|total| {
+            format!(
+                "{:.1}%",
+                (downloaded_bytes.min(total) as f64 * 100.0) / total as f64
+            )
+        })
+        .unwrap_or_else(|| "NA".to_owned());
+    let total = total_bytes
+        .map(|total| total.to_string())
+        .unwrap_or_else(|| "NA".to_owned());
+    let speed = speed_bytes_per_second
+        .filter(|speed| *speed > 0)
+        .map(|speed| speed.to_string())
+        .unwrap_or_else(|| "NA".to_owned());
+    let eta = total_bytes
+        .zip(speed_bytes_per_second)
+        .filter(|(total, speed)| *speed > 0 && *total > downloaded_bytes)
+        .map(|(total, speed)| {
+            let remaining = total - downloaded_bytes;
+            remaining.div_ceil(speed).to_string()
+        })
+        .unwrap_or_else(|| "NA".to_owned());
+    format!("{PROGRESS_PREFIX}{percentage}|{downloaded_bytes}|{total}|NA|{speed}|{eta}")
 }
 
 fn selectors_for_request(
@@ -404,12 +469,14 @@ fn split_selectors(expression: &str) -> Vec<&str> {
 }
 
 fn discover_formats(url: &str, interrupt: Interrupt) -> Result<Vec<YtDlpFormat>, YtDlpError> {
-    let client = native_client()?;
+    let client = native_client().map_err(|error| {
+        crate::ytdlp::staged_runtime_failure("format_discovery", error.to_string())
+    })?;
     let mut options = ExtractionOptions::default();
     options.interrupt = Some(interrupt.clone());
     let result = client
         .extract_result_unselected_with_options(url, options)
-        .map_err(|error| map_native_error(error, &interrupt))?;
+        .map_err(|error| map_native_error(error, &interrupt, "format_discovery"))?;
     let mut formats = Vec::new();
     for info in result.into_entries() {
         for format in info.formats {
@@ -437,7 +504,12 @@ fn discover_formats(url: &str, interrupt: Interrupt) -> Result<Vec<YtDlpFormat>,
                 format_id,
                 label,
                 extension,
-                file_size_bytes: format.filesize,
+                file_size_bytes: format.filesize.or_else(|| {
+                    format
+                        .extra
+                        .get("filesize_approx")
+                        .and_then(serde_json::Value::as_u64)
+                }),
                 title: Some(info.title.clone()),
                 platform: Some(info.extractor_key.clone()),
             });
@@ -469,17 +541,29 @@ fn safe_extension(extension: &str) -> &str {
     }
 }
 
-fn map_native_error(error: NativeYtDlpError, interrupt: &Interrupt) -> YtDlpError {
+fn map_native_error(
+    error: NativeYtDlpError,
+    interrupt: &Interrupt,
+    stage: &'static str,
+) -> YtDlpError {
     if interrupt.is_requested() {
         return YtDlpError::ProcessFailure { code: Some(130) };
     }
-    YtDlpError::RuntimeFailure(error.to_string())
+    crate::ytdlp::staged_runtime_failure(stage, error.to_string())
 }
 
 fn map_ffmpeg_error(error: FfmpegError) -> YtDlpError {
     match error {
         FfmpegError::Cancelled => YtDlpError::ProcessFailure { code: Some(130) },
-        other => YtDlpError::RuntimeFailure(other.to_string()),
+        FfmpegError::ExecutableNotFound(_) => YtDlpError::NativeProcessorInitialization,
+        other => crate::ytdlp::staged_runtime_failure("audio_conversion", other.to_string()),
+    }
+}
+
+fn map_audio_conversion_error(error: FfmpegError) -> YtDlpError {
+    match error {
+        FfmpegError::Cancelled => YtDlpError::ProcessFailure { code: Some(130) },
+        other => crate::ytdlp::staged_runtime_failure("audio_conversion", other.to_string()),
     }
 }
 
@@ -509,6 +593,30 @@ mod tests {
             selectors_for_request(None, Some(YtDlpAudioFormat::M4a)),
             [Some("bestaudio[ext=m4a]/best[ext=m4a]".to_owned())]
         );
+    }
+
+    #[test]
+    fn native_progress_includes_total_speed_and_remaining_time_when_known() {
+        let line = native_progress_line(250, Some(1_000), Some(25));
+        let progress = crate::ytdlp::parse_progress_line(&line).expect("well-formed progress");
+
+        assert_eq!(progress.percentage_basis_points, Some(2_500));
+        assert_eq!(progress.downloaded_bytes, Some(250));
+        assert_eq!(progress.total_bytes, Some(1_000));
+        assert_eq!(progress.speed_bytes_per_second, Some(25));
+        assert_eq!(progress.estimated_remaining_seconds, Some(30));
+    }
+
+    #[test]
+    fn native_progress_keeps_unknown_totals_and_speed_indeterminate() {
+        let line = native_progress_line(250, None, None);
+        let progress = crate::ytdlp::parse_progress_line(&line).expect("well-formed progress");
+
+        assert_eq!(progress.percentage_basis_points, None);
+        assert_eq!(progress.downloaded_bytes, Some(250));
+        assert_eq!(progress.total_bytes, None);
+        assert_eq!(progress.speed_bytes_per_second, None);
+        assert_eq!(progress.estimated_remaining_seconds, None);
     }
 
     #[test]

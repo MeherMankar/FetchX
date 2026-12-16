@@ -225,6 +225,16 @@ FetchX's real-FFmpeg media processor when supported. Android uses the in-process
 Rust yt-dlp engine without a Python compatibility runtime. SponsorBlock, subtitle
 post-processing, and metadata embedding remain separate opt-in capabilities. Unsupported
 post-processing fails explicitly.
+Merged outputs are published with a hard link when supported and fall back to a
+same-directory rename on filesystems that prohibit hard links, including some Android
+storage configurations.
+
+Native media transfers report downloaded bytes, a known total when all selected streams
+can be sized, measured throughput, and an estimated time remaining. If the source does
+not provide a reliable total or speed sample, the corresponding value remains
+indeterminate. Failed jobs retain safe stage-specific messages for extraction, format
+selection, transfer, audio conversion, and media merging; raw source URLs and credentials
+are not included in those persisted messages.
 
 Format discovery also returns yt-dlp's video title and extractor/platform metadata.
 The Android browser uses these with the selected quality label to name downloads

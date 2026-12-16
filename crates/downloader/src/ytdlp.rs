@@ -45,6 +45,7 @@ const MERGED_OUTPUT_MP4_NAME: &str = ".fetchx-merged.mp4";
 const MERGED_OUTPUT_NAMES: [&str; 2] = [MERGED_OUTPUT_MKV_NAME, MERGED_OUTPUT_MP4_NAME];
 const MAX_PROGRESS_EVENTS: usize = 32;
 const PROGRESS_PERSIST_INTERVAL: Duration = Duration::from_millis(250);
+const STAGED_RUNTIME_FAILURE_PREFIX: &str = "fetchx-stage:";
 
 pub type YtDlpRunnerFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -230,7 +231,9 @@ impl YtDlpError {
             Self::MalformedProgress => "malformed_progress",
             Self::ProgressOutputTooLarge => "progress_output_too_large",
             Self::ProgressOutputRead => "progress_output_read",
-            Self::RuntimeFailure(_) => "runtime_failure",
+            Self::RuntimeFailure(message) => {
+                staged_runtime_failure_code(message).unwrap_or("runtime_failure")
+            }
             Self::ProgressRegression => "progress_regression",
             Self::OutputUnavailable => "output_unavailable",
             Self::UnmergedOutput => "unmerged_output",
@@ -248,6 +251,25 @@ impl YtDlpError {
             Self::InvalidFormatOutput => "invalid_format_output",
             Self::AudioDestinationExtensionMismatch => "audio_destination_extension_mismatch",
         }
+    }
+}
+
+pub(crate) fn staged_runtime_failure(stage: &'static str, detail: String) -> YtDlpError {
+    YtDlpError::RuntimeFailure(format!("{STAGED_RUNTIME_FAILURE_PREFIX}{stage}: {detail}"))
+}
+
+pub(crate) fn staged_runtime_failure_code(message: &str) -> Option<&'static str> {
+    let stage = message
+        .strip_prefix(STAGED_RUNTIME_FAILURE_PREFIX)?
+        .split(':')
+        .next()?;
+    match stage {
+        "format_discovery" => Some("format_discovery_failed"),
+        "extraction" => Some("media_extraction_failed"),
+        "format_selection" => Some("format_selection_failed"),
+        "transfer" => Some("media_transfer_failed"),
+        "audio_conversion" => Some("audio_conversion_failed"),
+        _ => None,
     }
 }
 
@@ -609,6 +631,7 @@ where
 
         let output = find_output_or_merge(
             &self.native_media_processor,
+            self.runner.as_ref(),
             &workspace,
             control.cancellation.clone(),
         )
@@ -892,7 +915,7 @@ where
                 }
             },
             YtDlpRunnerEvent::ProcessFailed(message) => {
-                return Err(YtDlpError::RuntimeFailure(message).into());
+                return Err(staged_runtime_failure("transfer", message).into());
             }
             YtDlpRunnerEvent::ProgressOutputTooLarge => {
                 return Err(YtDlpError::ProgressOutputTooLarge.into());
@@ -1729,13 +1752,14 @@ async fn find_output(workspace: &Path) -> Result<PathBuf, YtDlpError> {
 
 async fn find_output_or_merge(
     processor: &FfmpegProcessor,
+    runner: &dyn YtDlpProcessRunner,
     workspace: &Path,
     cancellation: watch::Receiver<bool>,
 ) -> Result<PathBuf, DownloadEngineError> {
     match find_output(workspace).await {
         Ok(output) => Ok(output),
         Err(YtDlpError::UnmergedOutput) => {
-            merge_output_candidates(processor, workspace, cancellation).await
+            merge_output_candidates(processor, runner, workspace, cancellation).await
         }
         Err(error) => Err(error.into()),
     }
@@ -1743,6 +1767,7 @@ async fn find_output_or_merge(
 
 async fn merge_output_candidates(
     processor: &FfmpegProcessor,
+    runner: &dyn YtDlpProcessRunner,
     workspace: &Path,
     cancellation: watch::Receiver<bool>,
 ) -> Result<PathBuf, DownloadEngineError> {
@@ -1754,11 +1779,17 @@ async fn merge_output_candidates(
     let first_info = processor
         .probe(&outputs[0], cancellation.clone())
         .await
-        .map_err(map_native_merge_error)?;
+        .map_err(|error| {
+            runner.report_diagnostic(native_media_error_diagnostic_code("probe", &error));
+            map_native_merge_error(error)
+        })?;
     let second_info = processor
         .probe(&outputs[1], cancellation.clone())
         .await
-        .map_err(map_native_merge_error)?;
+        .map_err(|error| {
+            runner.report_diagnostic(native_media_error_diagnostic_code("probe", &error));
+            map_native_merge_error(error)
+        })?;
     let first_has_video = first_info
         .streams
         .iter()
@@ -1817,8 +1848,76 @@ async fn merge_output_candidates(
     processor
         .merge_audio_video(video, audio, &output, cancellation)
         .await
-        .map_err(map_native_merge_error)?;
+        .map_err(|error| {
+            runner.report_diagnostic(native_media_error_diagnostic_code("merge", &error));
+            map_native_merge_error(error)
+        })?;
     Ok(output)
+}
+
+fn native_media_error_diagnostic_code(stage: &str, error: &FfmpegError) -> &'static str {
+    match (stage, error) {
+        ("probe", FfmpegError::ExecutableNotFound(_)) => "native_probe_executable_missing",
+        ("probe", FfmpegError::ProcessStart { .. }) => "native_probe_process_start_failed",
+        ("probe", FfmpegError::ProcessFailed { .. }) => "native_probe_process_failed",
+        ("merge", FfmpegError::ExecutableNotFound(_)) => "native_merge_executable_missing",
+        ("merge", FfmpegError::ProcessStart { tool: "ffmpeg", .. }) => {
+            "native_merge_process_start_failed"
+        }
+        (
+            "merge",
+            FfmpegError::ProcessStart {
+                tool: "ffmpeg output",
+                ..
+            },
+        ) => "native_merge_output_metadata_failed",
+        (
+            "merge",
+            FfmpegError::ProcessStart {
+                tool: "ffmpeg output publication",
+                message,
+            },
+        ) if message.contains("[PermissionDenied]") => {
+            "native_merge_output_publish_permission_denied"
+        }
+        (
+            "merge",
+            FfmpegError::ProcessStart {
+                tool: "ffmpeg output publication",
+                message,
+            },
+        ) if message.contains("[CrossesDevices]") => "native_merge_output_publish_cross_device",
+        (
+            "merge",
+            FfmpegError::ProcessStart {
+                tool: "ffmpeg output publication",
+                ..
+            },
+        ) => "native_merge_output_publish_failed",
+        (
+            "merge",
+            FfmpegError::ProcessStart {
+                tool: "ffmpeg temporary output cleanup",
+                ..
+            },
+        ) => "native_merge_temp_cleanup_failed",
+        (
+            "merge",
+            FfmpegError::ProcessStart {
+                tool: "ffmpeg output cleanup",
+                ..
+            },
+        ) => "native_merge_temp_cleanup_failed",
+        ("merge", FfmpegError::ProcessStart { .. }) => "native_merge_process_start_failed",
+        ("merge", FfmpegError::ProcessFailed { .. }) => "native_merge_process_failed",
+        ("merge", FfmpegError::DestinationExists) => "native_merge_destination_exists",
+        ("merge", FfmpegError::OutputTooLarge) => "native_merge_output_too_large",
+        ("merge", FfmpegError::TaskTimeout) => "native_merge_timed_out",
+        ("merge", FfmpegError::InvalidInput) => "native_merge_input_invalid",
+        ("merge", FfmpegError::InvalidOutput) => "native_merge_output_invalid",
+        ("merge", FfmpegError::InputOutputCollision) => "native_merge_path_collision",
+        _ => "native_media_processing_failed",
+    }
 }
 
 fn map_native_merge_error(error: FfmpegError) -> DownloadEngineError {
@@ -1977,6 +2076,7 @@ mod tests {
         error::Error,
         ffi::OsStr,
         path::PathBuf,
+        process::Command,
         sync::{Arc, Mutex},
     };
 
@@ -2141,6 +2241,7 @@ mod tests {
         diagnostic_codes: Vec<&'static str>,
         diagnostic_details: Vec<String>,
         output: Vec<u8>,
+        output_files: Vec<(String, Vec<u8>)>,
         progress_lines: Vec<String>,
         wait_for_stop: bool,
         started: Option<Arc<tokio::sync::Notify>>,
@@ -2199,7 +2300,7 @@ mod tests {
             events: mpsc::Sender<YtDlpRunnerEvent>,
         ) -> YtDlpRunnerFuture<'a, Result<YtDlpProcessExit, YtDlpError>> {
             Box::pin(async move {
-                let (output, progress_lines, wait_for_stop, started) = {
+                let (output, output_files, progress_lines, wait_for_stop, started) = {
                     let mut state = self.state.lock().expect("test runner mutex");
                     state.run_count += 1;
                     state.arguments = arguments
@@ -2208,6 +2309,7 @@ mod tests {
                         .collect();
                     (
                         state.output.clone(),
+                        state.output_files.clone(),
                         state.progress_lines.clone(),
                         state.wait_for_stop,
                         state.started.clone(),
@@ -2232,10 +2334,18 @@ mod tests {
                     .and_then(|argument| argument.to_str())
                     .and_then(|value| value.strip_prefix("home:"))
                     .ok_or(YtDlpError::ProcessRunner)?;
-                let output_path = Path::new(paths_argument).join("test.webm");
-                tokio::fs::write(output_path, output)
-                    .await
-                    .map_err(|_| YtDlpError::ProcessRunner)?;
+                if output_files.is_empty() {
+                    let output_path = Path::new(paths_argument).join("test.webm");
+                    tokio::fs::write(output_path, output)
+                        .await
+                        .map_err(|_| YtDlpError::ProcessRunner)?;
+                } else {
+                    for (name, bytes) in output_files {
+                        tokio::fs::write(Path::new(paths_argument).join(name), bytes)
+                            .await
+                            .map_err(|_| YtDlpError::ProcessRunner)?;
+                    }
+                }
                 let progress_lines = if progress_lines.is_empty() {
                     vec!["FETCHX_PROGRESS|50%|5|10|NA|1|1".to_owned()]
                 } else {
@@ -2354,6 +2464,22 @@ mod tests {
         ),
         Box<dyn Error>,
     > {
+        fixture_with_source_options_and_filename(url, runner, format, "video.webm").await
+    }
+
+    async fn fixture_with_source_options_and_filename(
+        url: &str,
+        runner: FakeRunner,
+        format: Option<&str>,
+        filename: &str,
+    ) -> Result<
+        (
+            YtDlpEngine<fetchx_storage::SqliteDownloadRepository>,
+            PathBuf,
+            DownloadId,
+        ),
+        Box<dyn Error>,
+    > {
         let database = Database::connect("sqlite::memory:").await?;
         let repository = database.downloads();
         let id = DownloadId::new();
@@ -2364,7 +2490,6 @@ mod tests {
             Some(format) => source.with_yt_dlp_format(format)?,
             None => source,
         };
-        let filename = "video.webm";
         let item = DownloadItem::new(
             id,
             source,
@@ -2381,6 +2506,24 @@ mod tests {
         )
         .await?;
         Ok((engine, base, id))
+    }
+
+    fn generate_media_fixture(arguments: &[&str]) -> Result<(), Box<dyn Error>> {
+        let output = Command::new(if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        })
+        .args(arguments)
+        .output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "FFmpeg fixture generation failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+        Ok(())
     }
 
     #[test]
@@ -2708,6 +2851,35 @@ mod tests {
     }
 
     #[test]
+    fn staged_failures_have_safe_stage_diagnostics_and_user_messages() {
+        let failures = [
+            ("extraction", "media_extraction_failed"),
+            ("format_selection", "format_selection_failed"),
+            ("transfer", "media_transfer_failed"),
+            ("audio_conversion", "audio_conversion_failed"),
+        ];
+        for (stage, diagnostic) in failures {
+            let error = DownloadEngineError::YtDlp(staged_runtime_failure(
+                stage,
+                "request URL contains ?token=secret".to_owned(),
+            ));
+
+            assert_eq!(download_failure_diagnostic_code(&error), diagnostic);
+            let persisted = error.persisted_error().expect("safe persisted error");
+            let message = persisted.message();
+            assert!(!message.contains("secret"));
+            assert!(!message.contains("token"));
+            assert!(!message.contains("fetchx-stage"));
+            assert!(
+                message.len() <= 80,
+                "stage message must survive UI sanitization"
+            );
+            assert!(!message.contains(':'));
+            assert!(!message.contains('_'));
+        }
+    }
+
+    #[test]
     fn progress_failure_diagnostic_is_specific() {
         let error = DownloadEngineError::Progress(
             fetchx_models::DownloadProgressError::DownloadedExceedsTotal {
@@ -2737,6 +2909,16 @@ mod tests {
                 FfmpegError::ExecutableNotFound("ffmpeg")
             )),
             "native_processor_initialization"
+        );
+        assert_eq!(
+            native_media_error_diagnostic_code(
+                "merge",
+                &FfmpegError::ProcessStart {
+                    tool: "ffmpeg output publication",
+                    message: "rename failed [PermissionDenied]".to_owned(),
+                },
+            ),
+            "native_merge_output_publish_permission_denied"
         );
     }
 
@@ -3066,6 +3248,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn separate_stream_download_merges_and_publishes_playable_media()
+    -> Result<(), Box<dyn Error>> {
+        let ffmpeg = if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        };
+        let ffprobe = if cfg!(windows) {
+            "ffprobe.exe"
+        } else {
+            "ffprobe"
+        };
+        let tools_available = [ffmpeg, ffprobe].iter().all(|tool| {
+            Command::new(tool)
+                .arg("-version")
+                .output()
+                .is_ok_and(|output| output.status.success())
+        });
+        if !tools_available {
+            return Ok(());
+        }
+
+        let directory = tempfile::tempdir()?;
+        let video = directory.path().join("video.mp4");
+        let audio = directory.path().join("audio.m4a");
+        generate_media_fixture(&[
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:r=10:d=0.4",
+            "-an",
+            "-c:v",
+            "mpeg4",
+            video.to_str().ok_or("non-UTF8 video fixture path")?,
+        ])?;
+        generate_media_fixture(&[
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:duration=0.4",
+            "-vn",
+            "-c:a",
+            "aac",
+            audio.to_str().ok_or("non-UTF8 audio fixture path")?,
+        ])?;
+
+        let runner = FakeRunner::default();
+        runner.state.lock().expect("test runner mutex").output_files = vec![
+            (
+                "native-stream-0.mp4".to_owned(),
+                tokio::fs::read(video).await?,
+            ),
+            (
+                "native-stream-1.m4a".to_owned(),
+                tokio::fs::read(audio).await?,
+            ),
+        ];
+        let (engine, base, id) = fixture_with_source_options_and_filename(
+            "https://example.test/video",
+            runner,
+            Some("137+bestaudio/137"),
+            "video.mkv",
+        )
+        .await?;
+        let (_cancel_sender, cancellation) = watch::channel(false);
+
+        let completed = engine.download(id, cancellation.clone()).await?;
+        let destination = base.join("video.mkv");
+        assert_eq!(completed.status(), DownloadStatus::Completed);
+        assert!(tokio::fs::metadata(&destination).await?.len() > 0);
+        let probe = engine
+            .native_media_processor
+            .probe(&destination, cancellation)
+            .await?;
+        assert!(
+            probe
+                .streams
+                .iter()
+                .any(|stream| stream.kind == MediaStreamKind::Video)
+        );
+        assert!(
+            probe
+                .streams
+                .iter()
+                .any(|stream| stream.kind == MediaStreamKind::Audio)
+        );
+        assert!(!workspace_path(&destination, id).exists());
+        tokio::fs::remove_dir_all(base).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn reports_unsupported_separate_streams_without_publishing() -> Result<(), Box<dyn Error>>
     {
         let directory = tempfile::tempdir()?;
@@ -3075,8 +3357,10 @@ mod tests {
         tokio::fs::write(&video, b"not a video stream").await?;
         tokio::fs::write(&audio, b"not an audio stream").await?;
 
+        let runner = FakeRunner::default();
         let (_cancel_sender, cancellation) = watch::channel(false);
-        let result = merge_output_candidates(&processor, directory.path(), cancellation).await;
+        let result =
+            merge_output_candidates(&processor, &runner, directory.path(), cancellation).await;
 
         assert!(matches!(
             result,

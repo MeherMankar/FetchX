@@ -84,13 +84,7 @@ impl YtDlpProcessRunnerAdapter {
         let yt_dlp_formats = runner
             .discover_formats(executable, url, command_timeout)
             .await
-            .map_err(|e| match e {
-                crate::ytdlp::YtDlpError::FormatDiscoveryTimeout => RunnerError::Timeout,
-                crate::ytdlp::YtDlpError::FormatDiscoveryUnsupported => RunnerError::Unsupported,
-                crate::ytdlp::YtDlpError::InvalidFormatOutput
-                | crate::ytdlp::YtDlpError::FormatOutputTooLarge => RunnerError::InvalidOutput,
-                other => RunnerError::Backend(other.to_string()),
-            })?;
+            .map_err(|error| map_ytdlp_error_to_runner_error(&error))?;
 
         let raw_formats = yt_dlp_formats
             .into_iter()
@@ -403,6 +397,15 @@ fn map_ytdlp_error_to_runner_error(e: &YtDlpError) -> RunnerError {
         YtDlpError::InvalidFormatOutput | YtDlpError::FormatOutputTooLarge => {
             RunnerError::InvalidOutput
         }
+        YtDlpError::RuntimeFailure(message)
+            if crate::ytdlp::staged_runtime_failure_code(message)
+                == Some("format_discovery_failed") =>
+        {
+            RunnerError::Backend(
+                "Media format discovery failed. Check the URL, source access, and network connection."
+                    .to_owned(),
+            )
+        }
         other => RunnerError::Backend(other.to_string()),
     }
 }
@@ -410,6 +413,23 @@ fn map_ytdlp_error_to_runner_error(e: &YtDlpError) -> RunnerError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_discovery_errors_do_not_expose_native_details() {
+        let error = crate::ytdlp::staged_runtime_failure(
+            "format_discovery",
+            "request failed for https://private.example/?token=secret".to_owned(),
+        );
+
+        match map_ytdlp_error_to_runner_error(&error) {
+            RunnerError::Backend(message) => {
+                assert!(message.contains("Media format discovery failed"));
+                assert!(!message.contains("private.example"));
+                assert!(!message.contains("secret"));
+            }
+            other => panic!("unexpected mapped runner error: {other:?}"),
+        }
+    }
 
     fn fixture_single_format(protocol: &str, url: &str) -> Vec<u8> {
         serde_json::json!({
