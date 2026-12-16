@@ -3265,6 +3265,9 @@ async fn init_ytdlp(
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect();
+    ytdlp_cfg.embed_metadata = config.yt_dlp.embed_metadata;
+    ytdlp_cfg.embed_subtitles = config.yt_dlp.embed_subtitles;
+    ytdlp_cfg.sponsorblock_remove = config.yt_dlp.sponsorblock_remove.clone();
     let initialized = if let Some(runner) = runner {
         YtDlpEngine::initialize_with_runner_and_executable(
             repository,
@@ -5829,6 +5832,7 @@ mod tests {
                 executable_path: Some(root.path().join("missing-yt-dlp")),
                 download_subtitles: false,
                 subtitle_langs: String::new(),
+                ..YtDlpConfig::default()
             },
             native_torrent: NativeTorrentConfig {
                 enabled: true,

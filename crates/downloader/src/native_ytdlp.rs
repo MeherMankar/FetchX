@@ -7,10 +7,12 @@ use std::{
 };
 
 use fetchx_models::YtDlpAudioFormat;
+use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 use yt_dlp_rs::{
     CookieJar, DownloadControl, DownloadOptions, Error as NativeYtDlpError, ExtractResult,
-    ExtractionOptions, HttpOptions, Interrupt, RequestScope, VideoInfo, YoutubeDl, YoutubeOptions,
+    ExtractionOptions, HttpOptions, Interrupt, RequestScope, SubtitleConversion, SubtitleOptions,
+    VideoInfo, YoutubeDl, YoutubeOptions, subtitle_paths,
 };
 
 use crate::{
@@ -30,6 +32,21 @@ struct NativeYtDlpRequest {
     format: Option<String>,
     rate_limit: Option<u64>,
     audio_format: Option<YtDlpAudioFormat>,
+    write_subtitles: bool,
+    write_auto_subtitles: bool,
+    subtitle_languages: Option<String>,
+    subtitle_conversion: Option<String>,
+    embed_metadata: bool,
+    embed_subtitles: bool,
+    sponsorblock_remove: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, serde::Serialize)]
+struct NativeExtractedMetadata {
+    video_id: String,
+    title: String,
+    description: Option<String>,
+    extractor_key: String,
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +67,10 @@ impl NativeYtDlpProcessRunner {
 }
 
 impl YtDlpProcessRunner for NativeYtDlpProcessRunner {
+    fn uses_native_postprocessing(&self) -> bool {
+        true
+    }
+
     fn validate_version<'a>(
         &'a self,
         _executable: &'a Path,
@@ -195,6 +216,13 @@ fn parse_request(arguments: &[OsString]) -> Result<NativeYtDlpRequest, YtDlpErro
     let mut format = None;
     let mut rate_limit = None;
     let mut audio_format = None;
+    let mut write_subtitles = false;
+    let mut write_auto_subtitles = false;
+    let mut subtitle_languages = None;
+    let mut subtitle_conversion = None;
+    let mut embed_metadata = false;
+    let mut embed_subtitles = false;
+    let mut sponsorblock_remove = None;
     let mut workspace = None;
     let mut url = None;
     let mut index = 0;
@@ -258,13 +286,49 @@ fn parse_request(arguments: &[OsString]) -> Result<NativeYtDlpRequest, YtDlpErro
                 );
                 index += 1;
             }
-            "--sponsorblock-remove"
-            | "--write-sub"
-            | "--write-auto-sub"
-            | "--sub-langs"
-            | "--embed-sub"
-            | "--embed-metadata" => {
-                return Err(YtDlpError::NativePostprocessingUnsupported);
+            "--write-subs" | "--write-sub" => write_subtitles = true,
+            "--write-auto-subs" | "--write-auto-sub" => write_auto_subtitles = true,
+            "--sub-langs" => {
+                subtitle_languages = Some(
+                    arguments
+                        .get(index + 1)
+                        .ok_or_else(|| {
+                            YtDlpError::RuntimeFailure(
+                                "native yt-dlp received a subtitle-language option without a value"
+                                    .into(),
+                            )
+                        })?
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                index += 1;
+            }
+            "--convert-subs" => {
+                subtitle_conversion = Some(
+                    arguments
+                        .get(index + 1)
+                        .ok_or_else(|| {
+                            YtDlpError::RuntimeFailure(
+                                "native yt-dlp received a subtitle-conversion option without a value"
+                                    .into(),
+                            )
+                        })?
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                index += 1;
+            }
+            "--embed-metadata" => embed_metadata = true,
+            "--embed-subs" => embed_subtitles = true,
+            "--sponsorblock-remove" => {
+                let value = arguments
+                    .get(index + 1)
+                    .ok_or(YtDlpError::InvalidSponsorBlockCategories)?
+                    .to_string_lossy()
+                    .into_owned();
+                crate::ytdlp::parse_sponsorblock_categories(&value)?;
+                sponsorblock_remove = Some(value);
+                index += 1;
             }
             _ => {}
         }
@@ -285,11 +349,18 @@ fn parse_request(arguments: &[OsString]) -> Result<NativeYtDlpRequest, YtDlpErro
         format,
         rate_limit,
         audio_format,
+        write_subtitles,
+        write_auto_subtitles,
+        subtitle_languages,
+        subtitle_conversion,
+        embed_metadata,
+        embed_subtitles,
+        sponsorblock_remove,
     })
 }
 
 fn run_request(
-    request: NativeYtDlpRequest,
+    mut request: NativeYtDlpRequest,
     interrupt: Interrupt,
     events: mpsc::Sender<YtDlpRunnerEvent>,
 ) -> Result<Option<(PathBuf, PathBuf)>, YtDlpError> {
@@ -297,6 +368,15 @@ fn run_request(
         .map_err(|error| crate::ytdlp::staged_runtime_failure("extraction", error.to_string()))?;
     let selectors = selectors_for_request(request.format.as_deref(), request.audio_format);
     let extraction = extract_unselected(&client, &request.url, &interrupt)?;
+    if request.embed_metadata || request.sponsorblock_remove.is_some() {
+        let info = extraction
+            .clone()
+            .into_entries()
+            .into_iter()
+            .next()
+            .ok_or(YtDlpError::InvalidFormatOutput)?;
+        write_extracted_metadata(&request.workspace, &info)?;
+    }
     let mut streams = select_streams(&client, &extraction, &selectors, &interrupt)?;
 
     if request.audio_format == Some(YtDlpAudioFormat::M4a)
@@ -392,6 +472,71 @@ fn run_request(
         downloaded = downloaded.saturating_add(size);
     }
 
+    if request.embed_subtitles {
+        request.write_subtitles = true;
+        request.write_auto_subtitles = true;
+    }
+    if request.write_subtitles || request.write_auto_subtitles {
+        download_subtitles(
+            &client,
+            extraction.into_entries(),
+            &request.workspace,
+            request.rate_limit,
+            request.write_subtitles,
+            request.write_auto_subtitles,
+            request.subtitle_languages.as_deref(),
+            request.subtitle_conversion.as_deref(),
+            &interrupt,
+            &events,
+            &mut downloaded,
+        )?;
+    }
+
+    fn write_extracted_metadata(workspace: &Path, info: &VideoInfo) -> Result<(), YtDlpError> {
+        let metadata = NativeExtractedMetadata {
+            video_id: info.id.clone(),
+            title: info.title.chars().take(4096).collect(),
+            description: info
+                .metadata
+                .description
+                .as_ref()
+                .map(|description| description.chars().take(4096).collect()),
+            extractor_key: info.extractor_key.chars().take(256).collect(),
+        };
+        let path = workspace.join("fetchx-ytdlp-metadata.json");
+        match fs::symlink_metadata(&path) {
+            Ok(existing) if existing.file_type().is_file() && existing.len() <= 256 * 1024 => {
+                let existing: NativeExtractedMetadata = serde_json::from_slice(
+                    &fs::read(&path).map_err(|_| YtDlpError::WorkspaceUnavailable)?,
+                )
+                .map_err(|_| YtDlpError::WorkspaceUnavailable)?;
+                if existing.video_id == metadata.video_id {
+                    return Ok(());
+                }
+                Err(YtDlpError::WorkspaceUnavailable)
+            }
+            Ok(_) => Err(YtDlpError::WorkspaceUnavailable),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let serialized = serde_json::to_vec(&metadata).map_err(|_| {
+                    crate::ytdlp::staged_runtime_failure(
+                        "metadata",
+                        "could not serialize extracted metadata".to_owned(),
+                    )
+                })?;
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .map_err(|_| YtDlpError::WorkspaceUnavailable)?;
+                use std::io::Write;
+                file.write_all(&serialized).map_err(|error| {
+                    crate::ytdlp::staged_runtime_failure("metadata", error.to_string())
+                })
+            }
+            Err(_) => Err(YtDlpError::WorkspaceUnavailable),
+        }
+    }
+
     let audio_conversion = if let Some(YtDlpAudioFormat::Mp3) = request.audio_format {
         let source = request.workspace.join(format!(
             "native-stream-0.{}",
@@ -403,6 +548,96 @@ fn run_request(
         None
     };
     Ok(audio_conversion)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_subtitles(
+    client: &YoutubeDl,
+    entries: Vec<VideoInfo>,
+    workspace: &Path,
+    rate_limit: Option<u64>,
+    write_normal: bool,
+    write_automatic: bool,
+    languages: Option<&str>,
+    conversion: Option<&str>,
+    interrupt: &Interrupt,
+    events: &mpsc::Sender<YtDlpRunnerEvent>,
+    downloaded: &mut u64,
+) -> Result<(), YtDlpError> {
+    let selection_options = SubtitleOptions::new(languages, "best")
+        .map_err(|error| crate::ytdlp::staged_runtime_failure("subtitle", error.to_string()))?;
+    let conversion = conversion
+        .map(SubtitleConversion::new)
+        .transpose()
+        .map_err(|error| crate::ytdlp::staged_runtime_failure("subtitle", error.to_string()))?;
+
+    for (entry_index, mut info) in entries.into_iter().enumerate() {
+        if interrupt.is_requested() {
+            return Err(YtDlpError::ProcessFailure { code: Some(130) });
+        }
+        let selection = selection_options
+            .select_sources(
+                &info.subtitles,
+                &info.automatic_captions,
+                write_normal,
+                write_automatic,
+            )
+            .map_err(|error| crate::ytdlp::staged_runtime_failure("subtitle", error.to_string()))?;
+        if selection.requested.is_empty() {
+            continue;
+        }
+        info.requested_subtitles = Some(selection.requested);
+        let media_stub = workspace.join(format!("native-subtitle-{entry_index}.{}", info.ext));
+        let paths = subtitle_paths(&info, &media_stub)
+            .map_err(|error| crate::ytdlp::staged_runtime_failure("subtitle", error.to_string()))?;
+
+        for (_, subtitle, path) in paths {
+            if interrupt.is_requested() {
+                return Err(YtDlpError::ProcessFailure { code: Some(130) });
+            }
+            let mut options = DownloadOptions::default();
+            options.rate_limit = rate_limit;
+            options.overwrite = true;
+            let event_sender = events.clone();
+            let previous_downloaded = *downloaded;
+            client
+                .download_subtitle_with_progress(&info, &subtitle, &path, options, |progress| {
+                    if interrupt.is_requested() {
+                        return ControlFlow::Break(());
+                    }
+                    let cumulative = previous_downloaded.saturating_add(progress.downloaded_bytes);
+                    let total = progress
+                        .total_bytes
+                        .map(|total| previous_downloaded.saturating_add(total));
+                    if event_sender
+                        .blocking_send(YtDlpRunnerEvent::ProgressLine(native_progress_line(
+                            cumulative, total, None,
+                        )))
+                        .is_err()
+                    {
+                        return ControlFlow::Break(());
+                    }
+                    ControlFlow::Continue(())
+                })
+                .map_err(|error| map_native_error(error, interrupt, "subtitle"))?;
+
+            let output_path = if let Some(conversion) = &conversion {
+                client
+                    .convert_subtitle_with_options(&path, &subtitle.ext, conversion)
+                    .map_err(|error| map_native_error(error, interrupt, "subtitle"))?
+                    .path
+            } else {
+                path
+            };
+            let output_size = fs::symlink_metadata(output_path)
+                .map_err(|error| {
+                    crate::ytdlp::staged_runtime_failure("subtitle", error.to_string())
+                })?
+                .len();
+            *downloaded = (*downloaded).saturating_add(output_size);
+        }
+    }
+    Ok(())
 }
 
 fn extract_unselected(
@@ -805,17 +1040,23 @@ mod tests {
     }
 
     #[test]
-    fn rejects_legacy_options_not_supported_by_the_native_runner() {
+    fn accepts_supported_metadata_subtitle_and_sponsorblock_options() {
         let args = [
             OsString::from("--embed-metadata"),
+            OsString::from("--embed-subs"),
+            OsString::from("--sponsorblock-remove"),
+            OsString::from("sponsor,intro"),
             OsString::from("--paths"),
             OsString::from(format!("home:{}", std::env::temp_dir().display())),
             OsString::from("--"),
             OsString::from("https://example.com/video"),
         ];
-        assert!(matches!(
-            parse_request(&args),
-            Err(YtDlpError::NativePostprocessingUnsupported)
-        ));
+        let request = parse_request(&args).expect("supported post-processing options parse");
+        assert!(request.embed_metadata);
+        assert!(request.embed_subtitles);
+        assert_eq!(
+            request.sponsorblock_remove.as_deref(),
+            Some("sponsor,intro")
+        );
     }
 }

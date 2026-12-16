@@ -30,7 +30,7 @@ pub use error::DownloadEngineError;
 pub use ffmpeg::{
     FfmpegConfig, FfmpegError, FfmpegProcessor, FrameRate, MediaContainer, MediaInfo,
     MediaOperation, MediaProcessOutput, MediaProcessRequest, MediaStream, MediaStreamKind,
-    MetadataOverride, TranscodePreset, write_metadata,
+    MediaTimeRange, MetadataOverride, TranscodePreset, write_metadata,
 };
 pub use ftp::{FtpEngine, FtpEngineConfig};
 pub use hls::{
@@ -54,6 +54,7 @@ pub use sftp::{KnownHostsPolicy, SftpEngine, SftpEngineConfig, SftpKnownHost};
 pub use ytdlp::{
     YtDlpConfig, YtDlpEngine, YtDlpError, YtDlpFormat, YtDlpProcessExit, YtDlpProcessRunner,
     YtDlpProgress, YtDlpRunnerEvent, YtDlpRunnerFuture, parse_format_output,
+    parse_sponsorblock_categories,
 };
 
 #[cfg(test)]

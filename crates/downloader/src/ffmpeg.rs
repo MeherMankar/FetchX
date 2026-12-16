@@ -144,6 +144,17 @@ pub enum MediaOperation {
         container: MediaContainer,
         subtitle: PathBuf,
     },
+    MuxSubtitles {
+        container: MediaContainer,
+        subtitles: Vec<PathBuf>,
+    },
+    RemoveSegments {
+        container: MediaContainer,
+        duration: Duration,
+        segments: Vec<MediaTimeRange>,
+        has_video: bool,
+        has_audio: bool,
+    },
     Trim {
         container: MediaContainer,
         start: Duration,
@@ -152,6 +163,12 @@ pub enum MediaOperation {
     ExtractThumbnail {
         seek: Option<Duration>,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MediaTimeRange {
+    pub start: Duration,
+    pub end: Duration,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -403,14 +420,20 @@ impl FfmpegProcessor {
         let input = canonical_input(&request.input).await?;
         let destination = resolve_destination(&request.output, &input).await?;
         let operation = request.operation;
-        let subtitle = match &operation {
-            MediaOperation::MuxSubtitle { subtitle, .. } => Some(canonical_input(subtitle).await?),
-            _ => None,
+        let subtitles = match &operation {
+            MediaOperation::MuxSubtitle { subtitle, .. } => {
+                vec![canonical_input(subtitle).await?]
+            }
+            MediaOperation::MuxSubtitles { subtitles, .. } => {
+                let mut canonical = Vec::with_capacity(subtitles.len());
+                for subtitle in subtitles {
+                    canonical.push(canonical_input(subtitle).await?);
+                }
+                canonical
+            }
+            _ => Vec::new(),
         };
-        if subtitle
-            .as_ref()
-            .is_some_and(|path| same_path(path, &destination))
-        {
+        if subtitles.iter().any(|path| same_path(path, &destination)) {
             return Err(FfmpegError::InputOutputCollision);
         }
         let temporary = temporary_output_path(&destination);
@@ -418,7 +441,7 @@ impl FfmpegProcessor {
             &input,
             &temporary,
             &operation,
-            subtitle.as_deref(),
+            &subtitles,
             request.metadata.as_ref(),
         )?;
         self.execute_to_destination(args, temporary, destination, cancellation)
@@ -611,6 +634,23 @@ impl MediaProcessRequest {
         }
     }
 
+    pub fn mux_subtitles(
+        input: impl Into<PathBuf>,
+        output: impl Into<PathBuf>,
+        container: MediaContainer,
+        subtitles: Vec<PathBuf>,
+    ) -> Self {
+        Self {
+            input: input.into(),
+            output: output.into(),
+            operation: MediaOperation::MuxSubtitles {
+                container,
+                subtitles,
+            },
+            metadata: None,
+        }
+    }
+
     pub fn trim(
         input: impl Into<PathBuf>,
         output: impl Into<PathBuf>,
@@ -709,7 +749,7 @@ fn build_process_arguments(
     input: &Path,
     output: &Path,
     operation: &MediaOperation,
-    subtitle: Option<&Path>,
+    subtitles: &[PathBuf],
     metadata: Option<&MetadataOverride>,
 ) -> Result<Vec<OsString>, FfmpegError> {
     let mut arguments = base_arguments();
@@ -802,7 +842,7 @@ fn build_process_arguments(
             }
         }
         MediaOperation::MuxSubtitle { container, .. } => {
-            let subtitle = subtitle.ok_or(FfmpegError::InvalidInput)?;
+            let subtitle = subtitles.first().ok_or(FfmpegError::InvalidInput)?;
             arguments.extend([
                 "-i".into(),
                 input.as_os_str().to_os_string(),
@@ -817,6 +857,98 @@ fn build_process_arguments(
             ]);
             if *container == MediaContainer::Mp4 {
                 arguments.extend(["-c:s".into(), "mov_text".into()]);
+            }
+            arguments.extend(["-f".into(), container.ffmpeg_muxer().into()]);
+        }
+        MediaOperation::MuxSubtitles { container, .. } => {
+            if subtitles.is_empty() || subtitles.len() > 32 {
+                return Err(FfmpegError::InvalidConfiguration);
+            }
+            arguments.extend(["-i".into(), input.as_os_str().to_os_string()]);
+            for subtitle in subtitles {
+                arguments.extend(["-i".into(), subtitle.as_os_str().to_os_string()]);
+            }
+            arguments.extend(["-map".into(), "0".into()]);
+            for index in 1..=subtitles.len() {
+                arguments.extend(["-map".into(), format!("{index}:s:0").into()]);
+            }
+            arguments.extend(["-c".into(), "copy".into()]);
+            if *container == MediaContainer::Mp4 {
+                arguments.extend(["-c:s".into(), "mov_text".into()]);
+            }
+            arguments.extend(["-f".into(), container.ffmpeg_muxer().into()]);
+        }
+        MediaOperation::RemoveSegments {
+            container,
+            duration,
+            segments,
+            has_video,
+            has_audio,
+        } => {
+            if !*has_video && !*has_audio {
+                return Err(FfmpegError::InvalidInput);
+            }
+            let kept = kept_media_ranges(*duration, segments)?;
+            let mut filters = Vec::new();
+            let mut concat_inputs = Vec::new();
+            for (index, range) in kept.iter().enumerate() {
+                if *has_video {
+                    filters.push(format!(
+                        "[0:v:0]trim=start={}:end={},setpts=PTS-STARTPTS[v{index}]",
+                        format_duration(range.start),
+                        format_duration(range.end)
+                    ));
+                    concat_inputs.push(format!("[v{index}]"));
+                }
+                if *has_audio {
+                    filters.push(format!(
+                        "[0:a:0]atrim=start={}:end={},asetpts=PTS-STARTPTS[a{index}]",
+                        format_duration(range.start),
+                        format_duration(range.end)
+                    ));
+                    concat_inputs.push(format!("[a{index}]"));
+                }
+            }
+            let video_streams = usize::from(*has_video);
+            let audio_streams = usize::from(*has_audio);
+            let outputs = match (*has_video, *has_audio) {
+                (true, true) => "[vout][aout]",
+                (true, false) => "[vout]",
+                (false, true) => "[aout]",
+                (false, false) => return Err(FfmpegError::InvalidInput),
+            };
+            filters.push(format!(
+                "{}concat=n={}:v={video_streams}:a={audio_streams}{outputs}",
+                concat_inputs.join(""),
+                kept.len()
+            ));
+            arguments.extend([
+                "-i".into(),
+                input.as_os_str().to_os_string(),
+                "-filter_complex".into(),
+                filters.join(";").into(),
+            ]);
+            if *has_video {
+                arguments.extend([
+                    "-map".into(),
+                    "[vout]".into(),
+                    "-c:v".into(),
+                    if cfg!(target_os = "android") {
+                        "h264_mediacodec".into()
+                    } else {
+                        "libopenh264".into()
+                    },
+                ]);
+            }
+            if *has_audio {
+                arguments.extend([
+                    "-map".into(),
+                    "[aout]".into(),
+                    "-c:a".into(),
+                    "aac".into(),
+                    "-b:a".into(),
+                    "128k".into(),
+                ]);
             }
             arguments.extend(["-f".into(), container.ffmpeg_muxer().into()]);
         }
@@ -856,6 +988,43 @@ fn build_process_arguments(
     }
     arguments.push(output.as_os_str().to_os_string());
     Ok(arguments)
+}
+
+fn kept_media_ranges(
+    duration: Duration,
+    segments: &[MediaTimeRange],
+) -> Result<Vec<MediaTimeRange>, FfmpegError> {
+    if duration.is_zero() || segments.is_empty() || segments.len() > 1_000 {
+        return Err(FfmpegError::InvalidConfiguration);
+    }
+    let mut segments = segments.to_vec();
+    segments.sort_by_key(|segment| segment.start);
+    let mut kept = Vec::new();
+    let mut cursor = Duration::ZERO;
+    for segment in segments {
+        if segment.start >= segment.end || segment.start >= duration {
+            continue;
+        }
+        let start = segment.start.min(duration);
+        let end = segment.end.min(duration);
+        if start > cursor {
+            kept.push(MediaTimeRange {
+                start: cursor,
+                end: start,
+            });
+        }
+        cursor = cursor.max(end);
+    }
+    if cursor < duration {
+        kept.push(MediaTimeRange {
+            start: cursor,
+            end: duration,
+        });
+    }
+    if kept.is_empty() {
+        return Err(FfmpegError::UnsupportedOperation);
+    }
+    Ok(kept)
 }
 
 fn base_arguments() -> Vec<OsString> {
@@ -1454,13 +1623,109 @@ mod tests {
             &MediaOperation::Remux {
                 container: MediaContainer::Matroska,
             },
-            None,
+            &[],
             None,
         )
         .expect("arguments");
         assert!(args.contains(&input.into_os_string()));
         assert!(args.contains(&output.into_os_string()));
         assert!(!args.iter().any(|arg| arg.to_string_lossy().contains('"')));
+    }
+
+    #[test]
+    fn subtitle_mux_preserves_multiple_tracks_and_metadata() {
+        let subtitles = vec![
+            PathBuf::from("captions en.srt"),
+            PathBuf::from("captions fr.srt"),
+        ];
+        let args = build_process_arguments(
+            Path::new("input.mp4"),
+            Path::new("output.mp4"),
+            &MediaOperation::MuxSubtitles {
+                container: MediaContainer::Mp4,
+                subtitles: subtitles.clone(),
+            },
+            &subtitles,
+            Some(&MetadataOverride {
+                title: Some("A video".to_owned()),
+                ..MetadataOverride::default()
+            }),
+        )
+        .expect("subtitle arguments");
+        assert!(args.contains(&"1:s:0".into()));
+        assert!(args.contains(&"2:s:0".into()));
+        assert!(args.contains(&"title=A video".into()));
+        assert!(args.contains(&"mov_text".into()));
+    }
+
+    #[test]
+    fn sponsorblock_ranges_generate_a_bounded_media_concat_filter() {
+        let args = build_process_arguments(
+            Path::new("input.mp4"),
+            Path::new("output.mp4"),
+            &MediaOperation::RemoveSegments {
+                container: MediaContainer::Mp4,
+                duration: Duration::from_secs(12),
+                segments: vec![MediaTimeRange {
+                    start: Duration::from_secs(4),
+                    end: Duration::from_secs(7),
+                }],
+                has_video: true,
+                has_audio: true,
+            },
+            &[],
+            None,
+        )
+        .expect("segment removal arguments");
+        let filter = args
+            .iter()
+            .position(|argument| argument == "-filter_complex")
+            .map(|index| args[index + 1].to_string_lossy())
+            .expect("filter graph");
+        assert!(filter.contains("trim=start=0:end=4"));
+        assert!(filter.contains("trim=start=7:end=12"));
+        assert!(filter.contains("concat=n=2:v=1:a=1"));
+    }
+
+    #[test]
+    fn kept_ranges_merge_overlaps_and_reject_removing_all_media() {
+        let kept = kept_media_ranges(
+            Duration::from_secs(10),
+            &[
+                MediaTimeRange {
+                    start: Duration::from_secs(2),
+                    end: Duration::from_secs(5),
+                },
+                MediaTimeRange {
+                    start: Duration::from_secs(4),
+                    end: Duration::from_secs(7),
+                },
+            ],
+        )
+        .expect("remaining media");
+        assert_eq!(
+            kept,
+            [
+                MediaTimeRange {
+                    start: Duration::ZERO,
+                    end: Duration::from_secs(2),
+                },
+                MediaTimeRange {
+                    start: Duration::from_secs(7),
+                    end: Duration::from_secs(10),
+                }
+            ]
+        );
+        assert!(matches!(
+            kept_media_ranges(
+                Duration::from_secs(10),
+                &[MediaTimeRange {
+                    start: Duration::ZERO,
+                    end: Duration::from_secs(10),
+                }]
+            ),
+            Err(FfmpegError::UnsupportedOperation)
+        ));
     }
 
     #[test]
@@ -1487,7 +1752,7 @@ mod tests {
                 Path::new("input.mp4"),
                 Path::new("output.mp4"),
                 &MediaOperation::Transcode { preset },
-                None,
+                &[],
                 None,
             )
             .expect("transcode arguments");

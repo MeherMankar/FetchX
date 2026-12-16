@@ -243,6 +243,9 @@ export interface YtDlpConfigDto {
   enabled: boolean;
   download_subtitles: boolean;
   subtitle_langs: string;
+  embed_metadata: boolean;
+  embed_subtitles: boolean;
+  sponsorblock_remove: string;
 }
 
 export interface MetalinkConfigDto {
@@ -312,6 +315,9 @@ export interface SaveYtDlpConfigRequest {
   enabled: boolean;
   download_subtitles: boolean;
   subtitle_langs: string;
+  embed_metadata?: boolean;
+  embed_subtitles?: boolean;
+  sponsorblock_remove?: string;
 }
 
 export interface SaveEngineConfigRequest {

@@ -25,9 +25,24 @@ use tracing::{info, warn};
 
 use crate::{
     BandwidthControl, DownloadEngine, DownloadEngineError, FfmpegConfig, FfmpegError,
-    FfmpegProcessor, ManagedDownloadControl, ManagedDownloadEngine, MediaStreamKind,
-    ResourceDemand, is_dash_url,
+    FfmpegProcessor, ManagedDownloadControl, ManagedDownloadEngine, MediaContainer, MediaOperation,
+    MediaProcessRequest, MediaStreamKind, MediaTimeRange, MetadataOverride, ResourceDemand,
+    is_dash_url, write_metadata,
 };
+
+#[derive(Clone, Debug, Deserialize)]
+struct NativeYtDlpMetadata {
+    video_id: String,
+    title: String,
+    description: Option<String>,
+    extractor_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SponsorBlockSegment {
+    category: String,
+    segment: Vec<f64>,
+}
 
 // Explicit process-runner integrations may need startup time on first launch.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -42,12 +57,65 @@ const PROGRESS_TEMPLATE: &str = "download:FETCHX_PROGRESS|%(progress._percent_st
 const AUTO_FORMAT_SELECTOR: &str = "bestvideo[ext=mp4][vcodec^=avc1]/bestvideo[ext=webm],bestaudio[ext=m4a][acodec^=mp4a]/bestaudio[ext=webm]";
 const MERGED_OUTPUT_MKV_NAME: &str = ".fetchx-merged.mkv";
 const MERGED_OUTPUT_MP4_NAME: &str = ".fetchx-merged.mp4";
-const MERGED_OUTPUT_NAMES: [&str; 2] = [MERGED_OUTPUT_MKV_NAME, MERGED_OUTPUT_MP4_NAME];
+const POSTPROCESSED_STAGE_ONE_MKV_NAME: &str = ".fetchx-postprocessed-1.mkv";
+const POSTPROCESSED_STAGE_ONE_MP4_NAME: &str = ".fetchx-postprocessed-1.mp4";
+const POSTPROCESSED_STAGE_ONE_WEBM_NAME: &str = ".fetchx-postprocessed-1.webm";
+const POSTPROCESSED_STAGE_TWO_MKV_NAME: &str = ".fetchx-postprocessed-2.mkv";
+const POSTPROCESSED_STAGE_TWO_MP4_NAME: &str = ".fetchx-postprocessed-2.mp4";
+const POSTPROCESSED_STAGE_TWO_WEBM_NAME: &str = ".fetchx-postprocessed-2.webm";
+const MERGED_OUTPUT_NAMES: [&str; 8] = [
+    POSTPROCESSED_STAGE_TWO_MKV_NAME,
+    POSTPROCESSED_STAGE_TWO_MP4_NAME,
+    POSTPROCESSED_STAGE_TWO_WEBM_NAME,
+    POSTPROCESSED_STAGE_ONE_MKV_NAME,
+    POSTPROCESSED_STAGE_ONE_MP4_NAME,
+    POSTPROCESSED_STAGE_ONE_WEBM_NAME,
+    MERGED_OUTPUT_MKV_NAME,
+    MERGED_OUTPUT_MP4_NAME,
+];
 const MAX_PROGRESS_EVENTS: usize = 32;
 const PROGRESS_PERSIST_INTERVAL: Duration = Duration::from_millis(250);
 const STAGED_RUNTIME_FAILURE_PREFIX: &str = "fetchx-stage:";
+const MAX_SPONSORBLOCK_RESPONSE_BYTES: usize = 256 * 1024;
+const MAX_SPONSORBLOCK_SEGMENTS: usize = 1_000;
+const MAX_EXTRACTED_METADATA_BYTES: u64 = 256 * 1024;
+const SPONSORBLOCK_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub type YtDlpRunnerFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+const SPONSORBLOCK_CATEGORIES: [&str; 9] = [
+    "sponsor",
+    "intro",
+    "outro",
+    "selfpromo",
+    "preview",
+    "filler",
+    "interaction",
+    "music_offtopic",
+    "poi_highlight",
+];
+
+pub fn parse_sponsorblock_categories(value: &str) -> Result<Vec<&'static str>, YtDlpError> {
+    if value.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    if value.len() > 256 {
+        return Err(YtDlpError::InvalidSponsorBlockCategories);
+    }
+    let mut categories = Vec::new();
+    for candidate in value.split(',').map(str::trim) {
+        let category = SPONSORBLOCK_CATEGORIES
+            .iter()
+            .copied()
+            .find(|allowed| *allowed == candidate)
+            .ok_or(YtDlpError::InvalidSponsorBlockCategories)?;
+        if categories.contains(&category) {
+            return Err(YtDlpError::InvalidSponsorBlockCategories);
+        }
+        categories.push(category);
+    }
+    Ok(categories)
+}
 
 #[derive(Clone, Debug)]
 pub struct YtDlpConfig {
@@ -57,6 +125,9 @@ pub struct YtDlpConfig {
     ffmpeg_config: FfmpegConfig,
     pub download_subtitles: bool,
     pub subtitle_langs: Vec<String>,
+    pub embed_metadata: bool,
+    pub embed_subtitles: bool,
+    pub sponsorblock_remove: String,
 }
 
 impl Default for YtDlpConfig {
@@ -74,6 +145,9 @@ impl YtDlpConfig {
             ffmpeg_config: FfmpegConfig::new(),
             download_subtitles: false,
             subtitle_langs: Vec::new(),
+            embed_metadata: false,
+            embed_subtitles: false,
+            sponsorblock_remove: String::new(),
         }
     }
 
@@ -151,6 +225,15 @@ pub struct YtDlpFormat {
 struct YtDlpFinalizationRecord {
     output_name: String,
     output_size: u64,
+    #[serde(default)]
+    sidecars: Vec<YtDlpFinalizationSidecar>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct YtDlpFinalizationSidecar {
+    workspace_name: String,
+    destination_name: String,
+    size: u64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -233,6 +316,8 @@ pub enum YtDlpError {
     InvalidFormatOutput,
     #[error("yt-dlp audio extraction destination must use the selected audio extension")]
     AudioDestinationExtensionMismatch,
+    #[error("yt-dlp SponsorBlock categories are invalid")]
+    InvalidSponsorBlockCategories,
 }
 
 impl YtDlpError {
@@ -268,6 +353,7 @@ impl YtDlpError {
             Self::FormatOutputTooLarge => "format_output_too_large",
             Self::InvalidFormatOutput => "invalid_format_output",
             Self::AudioDestinationExtensionMismatch => "audio_destination_extension_mismatch",
+            Self::InvalidSponsorBlockCategories => "invalid_sponsorblock_categories",
         }
     }
 }
@@ -292,6 +378,10 @@ pub(crate) fn staged_runtime_failure_code(message: &str) -> Option<&'static str>
 }
 
 pub trait YtDlpProcessRunner: Send + Sync {
+    fn uses_native_postprocessing(&self) -> bool {
+        false
+    }
+
     fn report_diagnostic(&self, _code: &'static str) {}
 
     fn report_diagnostic_details(&self, _details: String) {}
@@ -344,8 +434,12 @@ pub struct YtDlpEngine<R> {
     version: String,
     runner: Arc<dyn YtDlpProcessRunner>,
     native_media_processor: Arc<FfmpegProcessor>,
+    uses_native_postprocessing: bool,
     download_subtitles: bool,
     subtitle_langs: Vec<String>,
+    embed_metadata: bool,
+    embed_subtitles: bool,
+    sponsorblock_remove: String,
 }
 
 impl<R> YtDlpEngine<R>
@@ -384,6 +478,8 @@ where
         if config.version_timeout.is_zero() {
             return Err(YtDlpError::InvalidVersion);
         }
+        let sponsorblock_remove =
+            parse_sponsorblock_categories(&config.sponsorblock_remove)?.join(",");
         let executable = executable.into();
         let version = validate_version_cached(
             &runner,
@@ -399,6 +495,7 @@ where
             .await
             .map(Arc::new)
             .map_err(|_| YtDlpError::NativeProcessorInitialization)?;
+        let uses_native_postprocessing = runner.uses_native_postprocessing();
         Ok(Self {
             state_machine: DownloadStateMachine::new(repository.clone()),
             repository,
@@ -406,8 +503,12 @@ where
             version,
             runner,
             native_media_processor,
+            uses_native_postprocessing,
             download_subtitles: config.download_subtitles,
             subtitle_langs: config.subtitle_langs.clone(),
+            embed_metadata: config.embed_metadata,
+            embed_subtitles: config.embed_subtitles,
+            sponsorblock_remove,
         })
     }
 
@@ -463,7 +564,7 @@ where
                 ));
             }
         };
-        let result = self.run_job(id, &mut item, &mut control).await;
+        let result = Box::pin(self.run_job(id, &mut item, &mut control)).await;
         match result {
             Ok(completed) => Ok(completed),
             Err(DownloadEngineError::Cancelled) => {
@@ -503,7 +604,9 @@ where
         let url = validate_source_url(item.source().url())?;
         let workspace = workspace_path(item.destination(), id);
         prepare_workspace(&workspace).await?;
-        if Box::pin(self.recover_finalization(item, &workspace)).await? {
+        if Box::pin(self.recover_finalization(item, &workspace, control.cancellation.clone()))
+            .await?
+        {
             return Ok(item.clone());
         }
         match tokio::fs::symlink_metadata(item.destination()).await {
@@ -520,36 +623,34 @@ where
         if audio_format.is_some() {
             return Err(YtDlpError::NativePostprocessingUnsupported.into());
         }
+        let download_subtitles = match item.source().download_subtitles() {
+            Some(override_val) => override_val,
+            None => self.download_subtitles,
+        } || self.embed_subtitles;
+        let subtitle_languages = match item.source().subtitle_langs() {
+            Some(override_langs) if !override_langs.trim().is_empty() => override_langs
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            _ => self.subtitle_langs.clone(),
+        };
         let arguments = build_arguments(
             &workspace,
             url.as_str(),
             item.source().yt_dlp_format(),
             audio_format,
             control.bandwidth.external_download_rate_bytes_per_second,
-            {
-                // Per-download override wins; fall back to engine-level global setting.
-                match item.source().download_subtitles() {
-                    Some(override_val) => override_val,
-                    None => self.download_subtitles,
-                }
-            },
-            {
-                // Resolve the subtitle language list in priority order:
-                // 1. Per-download override (comma-separated string split to vec)
-                // 2. Engine-level global list
-                match item.source().subtitle_langs() {
-                    Some(override_langs) if !override_langs.trim().is_empty() => override_langs
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .collect(),
-                    _ => self.subtitle_langs.clone(),
-                }
-            },
+            download_subtitles,
+            subtitle_languages,
+            self.embed_metadata,
+            self.embed_subtitles,
+            &self.sponsorblock_remove,
         );
-        let allows_component_reset =
-            audio_format.is_some() || format_selector(item.source().yt_dlp_format()).contains(',');
+        let allows_component_reset = audio_format.is_some()
+            || download_subtitles
+            || format_selector(item.source().yt_dlp_format()).contains(',');
         report_resource_demand(control, id, 1, 0).await?;
 
         if item.status() == DownloadStatus::Preparing {
@@ -671,6 +772,22 @@ where
             control.cancellation.clone(),
         )
         .await?;
+        let sidecars = collect_staged_sidecars(&workspace, item.destination()).await?;
+        let output = if self.uses_native_postprocessing {
+            Box::pin(apply_ytdlp_postprocessing(
+                &self.native_media_processor,
+                &workspace,
+                output,
+                &sidecars,
+                control.cancellation.clone(),
+                self.embed_metadata,
+                self.embed_subtitles,
+                &self.sponsorblock_remove,
+            ))
+            .await?
+        } else {
+            output
+        };
         let metadata = tokio::fs::symlink_metadata(&output).await?;
         if !metadata.file_type().is_file() {
             return Err(YtDlpError::OutputUnavailable.into());
@@ -683,7 +800,7 @@ where
             .await?
             .sync_all()
             .await?;
-        let final_downloaded_bytes = if audio_format.is_some() {
+        let final_downloaded_bytes = if audio_format.is_some() || !sidecars.is_empty() {
             item.progress().downloaded_bytes().max(output_size)
         } else {
             output_size
@@ -702,7 +819,9 @@ where
         // output file should be at least as large as what was transferred.
         // Two-stream cases: explicit audio_format selected, or auto-selection
         // (yt_dlp_format is None) which uses the split video+audio selector.
-        let is_two_stream = audio_format.is_some() || item.source().yt_dlp_format().is_none();
+        let is_two_stream = audio_format.is_some()
+            || !sidecars.is_empty()
+            || item.source().yt_dlp_format().is_none();
         if !is_two_stream && output_size < item.progress().downloaded_bytes() {
             self.runner.report_diagnostic_details(format!(
                 "final output smaller than reported progress; process_exit_code={:?}; output_size_bytes={output_size}; reported_downloaded_bytes={}; reported_total_bytes={:?}; automatic_selection={}",
@@ -727,8 +846,15 @@ where
         if *control.cancellation.borrow_and_update() {
             return Err(DownloadEngineError::Cancelled);
         }
-        Box::pin(save_finalization_record(&workspace, &output, output_size)).await?;
+        Box::pin(save_finalization_record(
+            &workspace,
+            &output,
+            output_size,
+            sidecars.clone(),
+        ))
+        .await?;
         promote_output_to_destination(&output, item.destination()).await?;
+        publish_sidecars(&workspace, item.destination(), &sidecars).await?;
         *item = match self
             .state_machine
             .transition(id, DownloadStatus::Completed)
@@ -751,12 +877,29 @@ where
         &self,
         item: &mut DownloadItem,
         workspace: &Path,
+        cancellation: watch::Receiver<bool>,
     ) -> Result<bool, DownloadEngineError> {
         let record = match load_finalization_record(workspace).await? {
             Some(record) => record,
             None => {
                 let Some(output) = merged_output_if_present(workspace).await? else {
                     return Ok(false);
+                };
+                let sidecars = collect_staged_sidecars(workspace, item.destination()).await?;
+                let output = if self.uses_native_postprocessing {
+                    Box::pin(apply_ytdlp_postprocessing(
+                        &self.native_media_processor,
+                        workspace,
+                        output,
+                        &sidecars,
+                        cancellation,
+                        self.embed_metadata,
+                        self.embed_subtitles,
+                        &self.sponsorblock_remove,
+                    ))
+                    .await?
+                } else {
+                    output
                 };
                 let metadata = tokio::fs::symlink_metadata(&output).await?;
                 let output_name = output
@@ -767,8 +910,15 @@ where
                 let record = YtDlpFinalizationRecord {
                     output_name,
                     output_size: metadata.len(),
+                    sidecars,
                 };
-                save_finalization_record(workspace, &output, metadata.len()).await?;
+                save_finalization_record(
+                    workspace,
+                    &output,
+                    metadata.len(),
+                    record.sidecars.clone(),
+                )
+                .await?;
                 record
             }
         };
@@ -814,8 +964,8 @@ where
             &mut expected_updated_at,
             &YtDlpProgress {
                 percentage_basis_points: Some(10_000),
-                downloaded_bytes: Some(record.output_size),
-                total_bytes: Some(record.output_size),
+                downloaded_bytes: Some(item.progress().downloaded_bytes().max(record.output_size)),
+                total_bytes: Some(item.progress().downloaded_bytes().max(record.output_size)),
                 speed_bytes_per_second: None,
                 estimated_remaining_seconds: Some(0),
             },
@@ -843,11 +993,20 @@ where
             }
             Err(error) => return Err(DownloadEngineError::Io(error)),
         }
-
-        *item = self
-            .state_machine
-            .transition(item.id(), DownloadStatus::Completed)
+        if !record.sidecars.is_empty() {
+            Box::pin(publish_sidecars(
+                workspace,
+                item.destination(),
+                &record.sidecars,
+            ))
             .await?;
+        }
+
+        *item = Box::pin(
+            self.state_machine
+                .transition(item.id(), DownloadStatus::Completed),
+        )
+        .await?;
         if tokio::fs::remove_dir_all(workspace).await.is_err() {
             warn!("yt-dlp recovered finalization workspace cleanup failed");
         }
@@ -1209,18 +1368,17 @@ where
     ) -> Result<DownloadItem, DownloadEngineError> {
         let (pause_sender, pause) = watch::channel(false);
         let (limit_sender, connection_limit) = watch::channel(1);
-        let result = self
-            .download_controlled(
-                id,
-                ManagedDownloadControl {
-                    cancellation,
-                    pause,
-                    connection_limit,
-                    resource_demand: None,
-                    bandwidth: BandwidthControl::default(),
-                },
-            )
-            .await;
+        let result = Box::pin(self.download_controlled(
+            id,
+            ManagedDownloadControl {
+                cancellation,
+                pause,
+                connection_limit,
+                resource_demand: None,
+                bandwidth: BandwidthControl::default(),
+            },
+        ))
+        .await;
         drop((pause_sender, limit_sender));
         result
     }
@@ -1235,7 +1393,7 @@ where
         id: DownloadId,
         control: ManagedDownloadControl,
     ) -> Result<DownloadItem, DownloadEngineError> {
-        self.download_controlled(id, control).await
+        Box::pin(self.download_controlled(id, control)).await
     }
 
     fn supports_active_pause(&self, engine: EngineKind) -> bool {
@@ -1344,6 +1502,7 @@ fn is_unknown(value: &str) -> bool {
     value.is_empty() || matches!(value, "NA" | "None" | "none" | "N/A")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_arguments(
     workspace: &Path,
     url: &str,
@@ -1352,6 +1511,9 @@ fn build_arguments(
     max_download_rate_bytes_per_second: Option<u64>,
     download_subtitles: bool,
     subtitle_langs: Vec<String>,
+    embed_metadata: bool,
+    embed_subtitles: bool,
+    sponsorblock_remove: &str,
 ) -> Vec<OsString> {
     let selected_format = if audio_format.is_some() {
         "bestaudio/best".to_owned()
@@ -1400,8 +1562,16 @@ fn build_arguments(
         arguments.push("--convert-subs".into());
         arguments.push("srt".into());
     }
-    // Note: download_subtitles / subtitle_langs are not yet plumbed into build_args;
-    // they are injected by YtDlpEngine before calling build_args.
+    if embed_subtitles {
+        arguments.push("--embed-subs".into());
+    }
+    if embed_metadata {
+        arguments.push("--embed-metadata".into());
+    }
+    if !sponsorblock_remove.trim().is_empty() {
+        arguments.push("--sponsorblock-remove".into());
+        arguments.push(sponsorblock_remove.trim().into());
+    }
     if let Some(rate) = max_download_rate_bytes_per_second {
         arguments.push("--limit-rate".into());
         arguments.push(rate.to_string().into());
@@ -1413,6 +1583,376 @@ fn build_arguments(
         url.into(),
     ]);
     arguments
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_ytdlp_postprocessing(
+    processor: &FfmpegProcessor,
+    workspace: &Path,
+    mut output: PathBuf,
+    sidecars: &[YtDlpFinalizationSidecar],
+    cancellation: watch::Receiver<bool>,
+    embed_metadata: bool,
+    embed_subtitles: bool,
+    sponsorblock_remove: &str,
+) -> Result<PathBuf, YtDlpError> {
+    if output.file_name().and_then(|name| name.to_str()) == Some(POSTPROCESSED_STAGE_TWO_MKV_NAME)
+        || output.file_name().and_then(|name| name.to_str())
+            == Some(POSTPROCESSED_STAGE_TWO_MP4_NAME)
+        || output.file_name().and_then(|name| name.to_str())
+            == Some(POSTPROCESSED_STAGE_TWO_WEBM_NAME)
+    {
+        return Ok(output);
+    }
+    let categories = parse_sponsorblock_categories(sponsorblock_remove)?;
+    let sponsorblock_already_applied = matches!(
+        output.file_name().and_then(|name| name.to_str()),
+        Some(POSTPROCESSED_STAGE_ONE_MKV_NAME)
+            | Some(POSTPROCESSED_STAGE_ONE_MP4_NAME)
+            | Some(POSTPROCESSED_STAGE_ONE_WEBM_NAME)
+    );
+    let extracted = if embed_metadata || !categories.is_empty() {
+        Some(read_extracted_metadata(workspace).await?)
+    } else {
+        None
+    };
+    let metadata = extracted.as_ref().map(|extracted| MetadataOverride {
+        title: Some(extracted.title.clone()),
+        comment: extracted.description.clone(),
+        ..MetadataOverride::default()
+    });
+    let mut metadata_embedded = sponsorblock_already_applied && embed_metadata;
+
+    if !categories.is_empty() && !sponsorblock_already_applied {
+        let media_info = processor
+            .probe(&output, cancellation.clone())
+            .await
+            .map_err(|error| map_postprocessing_error("sponsorblock", error))?;
+        let duration = media_info.duration.ok_or_else(|| {
+            staged_runtime_failure("sponsorblock", "media duration is unavailable".to_owned())
+        })?;
+        let extracted = extracted.as_ref().ok_or(YtDlpError::InvalidFormatOutput)?;
+        let segments = if extracted.extractor_key.eq_ignore_ascii_case("youtube") {
+            Box::pin(fetch_sponsorblock_segments(
+                &extracted.video_id,
+                &categories,
+                duration,
+                cancellation.clone(),
+            ))
+            .await?
+        } else {
+            Vec::new()
+        };
+        if !segments.is_empty() {
+            let container = media_container_for_path(&output)?;
+            if !matches!(container, MediaContainer::Mp4 | MediaContainer::Matroska) {
+                return Err(YtDlpError::NativePostprocessingUnsupported);
+            }
+            let has_video = media_info
+                .streams
+                .iter()
+                .any(|stream| stream.kind == MediaStreamKind::Video);
+            let has_audio = media_info
+                .streams
+                .iter()
+                .any(|stream| stream.kind == MediaStreamKind::Audio);
+            let operation = MediaOperation::RemoveSegments {
+                container,
+                duration,
+                segments,
+                has_video,
+                has_audio,
+            };
+            let destination = postprocessed_stage_path(workspace, &output, 1)?;
+            let request = MediaProcessRequest {
+                input: output.clone(),
+                output: destination.clone(),
+                operation,
+                metadata: if embed_metadata {
+                    metadata.clone()
+                } else {
+                    None
+                },
+            };
+            metadata_embedded = request.metadata.is_some();
+            processor
+                .process(request, cancellation.clone())
+                .await
+                .map_err(|error| map_postprocessing_error("sponsorblock", error))?;
+            tokio::fs::remove_file(&output)
+                .await
+                .map_err(|error| staged_runtime_failure("sponsorblock", error.to_string()))?;
+            output = destination;
+        }
+    }
+
+    let subtitle_paths = if embed_subtitles {
+        sidecars
+            .iter()
+            .map(|sidecar| workspace.join(&sidecar.workspace_name))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    if !subtitle_paths.is_empty() || (embed_metadata && !metadata_embedded) {
+        let container = media_container_for_path(&output)?;
+        if subtitle_paths.is_empty()
+            && embed_metadata
+            && !metadata_embedded
+            && container == MediaContainer::Mp3
+        {
+            let metadata = metadata.ok_or(YtDlpError::InvalidFormatOutput)?;
+            let path = output.clone();
+            tokio::task::spawn_blocking(move || write_metadata(&path, &metadata))
+                .await
+                .map_err(|error| staged_runtime_failure("metadata", error.to_string()))?
+                .map_err(|error| map_postprocessing_error("metadata", error))?;
+            return Ok(output);
+        }
+        let operation = if subtitle_paths.is_empty() {
+            MediaOperation::Remux { container }
+        } else {
+            if !matches!(container, MediaContainer::Mp4 | MediaContainer::Matroska) {
+                return Err(YtDlpError::NativePostprocessingUnsupported);
+            }
+            MediaOperation::MuxSubtitles {
+                container,
+                subtitles: subtitle_paths,
+            }
+        };
+        let destination = postprocessed_stage_path(workspace, &output, 2)?;
+        let request = MediaProcessRequest {
+            input: output.clone(),
+            output: destination.clone(),
+            operation,
+            metadata: if embed_metadata && !metadata_embedded {
+                metadata
+            } else {
+                None
+            },
+        };
+        processor
+            .process(request, cancellation)
+            .await
+            .map_err(|error| map_postprocessing_error("metadata_subtitle", error))?;
+        tokio::fs::remove_file(&output)
+            .await
+            .map_err(|error| staged_runtime_failure("metadata_subtitle", error.to_string()))?;
+        output = destination;
+    }
+
+    Ok(output)
+}
+
+async fn read_extracted_metadata(workspace: &Path) -> Result<NativeYtDlpMetadata, YtDlpError> {
+    let path = workspace.join("fetchx-ytdlp-metadata.json");
+    let file_metadata = tokio::fs::symlink_metadata(&path)
+        .await
+        .map_err(|_| staged_runtime_failure("metadata", "extracted metadata is missing".into()))?;
+    if !file_metadata.file_type().is_file() || file_metadata.len() > MAX_EXTRACTED_METADATA_BYTES {
+        return Err(staged_runtime_failure(
+            "metadata",
+            "extracted metadata file is invalid".to_owned(),
+        ));
+    }
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|error| staged_runtime_failure("metadata", error.to_string()))?;
+    let metadata: NativeYtDlpMetadata = serde_json::from_slice(&bytes)
+        .map_err(|error| staged_runtime_failure("metadata", error.to_string()))?;
+    Ok(metadata)
+}
+
+async fn fetch_sponsorblock_segments(
+    video_id: &str,
+    categories: &[&str],
+    duration: Duration,
+    mut cancellation: watch::Receiver<bool>,
+) -> Result<Vec<MediaTimeRange>, YtDlpError> {
+    if !is_safe_video_id(video_id) || categories.is_empty() {
+        return Err(YtDlpError::InvalidSponsorBlockCategories);
+    }
+    if *cancellation.borrow_and_update() {
+        return Err(YtDlpError::ProcessFailure { code: Some(130) });
+    }
+    let category_filter = serde_json::to_string(categories)
+        .map_err(|error| staged_runtime_failure("sponsorblock", error.to_string()))?;
+    let url = format!("https://sponsor.ajay.app/api/skipSegments/{video_id}");
+    let client = tokio::select! {
+        result = tokio::time::timeout(
+            SPONSORBLOCK_TIMEOUT,
+            crate::http::safe_http_client_for_url(&url, SPONSORBLOCK_TIMEOUT),
+        ) => result
+            .map_err(|_| staged_runtime_failure("sponsorblock", "DNS resolution timed out".to_owned()))?
+            .map_err(|error| staged_runtime_failure("sponsorblock", error.to_string()))?,
+        _ = cancellation.changed() => {
+            return Err(YtDlpError::ProcessFailure { code: Some(130) });
+        }
+    };
+    if *cancellation.borrow_and_update() {
+        return Err(YtDlpError::ProcessFailure { code: Some(130) });
+    }
+    let send = client
+        .get(url)
+        .query(&[("categories", category_filter)])
+        .send();
+    tokio::pin!(send);
+    let mut response = tokio::select! {
+        result = &mut send => result
+            .map_err(|error| staged_runtime_failure("sponsorblock", error.to_string()))?,
+        _ = cancellation.changed() => {
+            return Err(YtDlpError::ProcessFailure { code: Some(130) });
+        }
+    };
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    if response.status() == reqwest::StatusCode::NO_CONTENT {
+        return Ok(Vec::new());
+    }
+    if !response.status().is_success() {
+        return Err(staged_runtime_failure(
+            "sponsorblock",
+            format!("API returned HTTP {}", response.status()),
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_SPONSORBLOCK_RESPONSE_BYTES as u64)
+    {
+        return Err(staged_runtime_failure(
+            "sponsorblock",
+            "API response exceeded the size limit".to_owned(),
+        ));
+    }
+    let mut body = Vec::new();
+    loop {
+        let next_chunk = tokio::select! {
+            result = response.chunk() => result
+                .map_err(|error| staged_runtime_failure("sponsorblock", error.to_string()))?,
+            _ = cancellation.changed() => {
+                return Err(YtDlpError::ProcessFailure { code: Some(130) });
+            }
+        };
+        let Some(chunk) = next_chunk else {
+            break;
+        };
+        if body.len().saturating_add(chunk.len()) > MAX_SPONSORBLOCK_RESPONSE_BYTES {
+            return Err(staged_runtime_failure(
+                "sponsorblock",
+                "API response exceeded the size limit".to_owned(),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    parse_sponsorblock_response(&body, categories.to_vec(), duration)
+}
+
+fn parse_sponsorblock_response(
+    body: &[u8],
+    requested_categories: Vec<&str>,
+    duration: Duration,
+) -> Result<Vec<MediaTimeRange>, YtDlpError> {
+    let response: Vec<SponsorBlockSegment> = serde_json::from_slice(body)
+        .map_err(|error| staged_runtime_failure("sponsorblock", error.to_string()))?;
+    if response.len() > MAX_SPONSORBLOCK_SEGMENTS {
+        return Err(staged_runtime_failure(
+            "sponsorblock",
+            "API returned too many segments".to_owned(),
+        ));
+    }
+    let duration_seconds = duration.as_secs_f64();
+    if !duration_seconds.is_finite() || duration_seconds <= 0.0 {
+        return Err(staged_runtime_failure(
+            "sponsorblock",
+            "media duration is invalid".to_owned(),
+        ));
+    }
+    let mut segments = Vec::with_capacity(response.len());
+    for segment in response {
+        if !requested_categories.contains(&segment.category.as_str()) || segment.segment.len() != 2
+        {
+            return Err(staged_runtime_failure(
+                "sponsorblock",
+                "API returned a malformed segment".to_owned(),
+            ));
+        }
+        let start = segment.segment[0];
+        let end = segment.segment[1];
+        if !start.is_finite()
+            || !end.is_finite()
+            || start < 0.0
+            || end <= start
+            || start >= duration_seconds
+        {
+            return Err(staged_runtime_failure(
+                "sponsorblock",
+                "API returned an out-of-range segment".to_owned(),
+            ));
+        }
+        let start = Duration::try_from_secs_f64(start).map_err(|_| {
+            staged_runtime_failure("sponsorblock", "segment start is invalid".to_owned())
+        })?;
+        let end = Duration::try_from_secs_f64(end.min(duration_seconds)).map_err(|_| {
+            staged_runtime_failure("sponsorblock", "segment end is invalid".to_owned())
+        })?;
+        segments.push(MediaTimeRange { start, end });
+    }
+    segments.sort_by_key(|segment| segment.start);
+    Ok(segments)
+}
+
+fn is_safe_video_id(video_id: &str) -> bool {
+    (1..=128).contains(&video_id.len())
+        && video_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn media_container_for_path(path: &Path) -> Result<MediaContainer, YtDlpError> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .ok_or(YtDlpError::NativePostprocessingUnsupported)?;
+    match extension.to_ascii_lowercase().as_str() {
+        "mp4" | "m4a" => Ok(MediaContainer::Mp4),
+        "mkv" => Ok(MediaContainer::Matroska),
+        "webm" => Ok(MediaContainer::WebM),
+        "mp3" => Ok(MediaContainer::Mp3),
+        "flac" => Ok(MediaContainer::Flac),
+        "wav" => Ok(MediaContainer::Wav),
+        "ogg" => Ok(MediaContainer::Ogg),
+        _ => Err(YtDlpError::NativePostprocessingUnsupported),
+    }
+}
+
+fn postprocessed_stage_path(
+    workspace: &Path,
+    current: &Path,
+    stage: u8,
+) -> Result<PathBuf, YtDlpError> {
+    let extension = current
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .ok_or(YtDlpError::NativePostprocessingUnsupported)?
+        .to_ascii_lowercase();
+    let name = match (stage, extension.as_str()) {
+        (1, "mkv") => POSTPROCESSED_STAGE_ONE_MKV_NAME,
+        (1, "mp4" | "m4a") => POSTPROCESSED_STAGE_ONE_MP4_NAME,
+        (1, "webm") => POSTPROCESSED_STAGE_ONE_WEBM_NAME,
+        (2, "mkv") => POSTPROCESSED_STAGE_TWO_MKV_NAME,
+        (2, "mp4" | "m4a") => POSTPROCESSED_STAGE_TWO_MP4_NAME,
+        (2, "webm") => POSTPROCESSED_STAGE_TWO_WEBM_NAME,
+        _ => return Err(YtDlpError::NativePostprocessingUnsupported),
+    };
+    Ok(workspace.join(name))
+}
+
+fn map_postprocessing_error(stage: &'static str, error: FfmpegError) -> YtDlpError {
+    match error {
+        FfmpegError::Cancelled => YtDlpError::ProcessFailure { code: Some(130) },
+        other => staged_runtime_failure(stage, other.to_string()),
+    }
 }
 
 fn validate_audio_destination(
@@ -1754,6 +2294,7 @@ async fn save_finalization_record(
     workspace: &Path,
     output: &Path,
     output_size: u64,
+    sidecars: Vec<YtDlpFinalizationSidecar>,
 ) -> Result<(), DownloadEngineError> {
     let output_name = output
         .file_name()
@@ -1762,6 +2303,7 @@ async fn save_finalization_record(
     let bytes = serde_json::to_vec(&YtDlpFinalizationRecord {
         output_name: output_name.to_owned(),
         output_size,
+        sidecars,
     })
     .map_err(|_| YtDlpError::OutputUnavailable)?;
     let temporary = finalization_record_temporary_path(workspace);
@@ -1777,6 +2319,176 @@ async fn save_finalization_record(
     remove_regular_file_if_present(&finalization_record_path(workspace)).await?;
     tokio::fs::rename(temporary, finalization_record_path(workspace)).await?;
     Ok(())
+}
+
+async fn collect_staged_sidecars(
+    workspace: &Path,
+    destination: &Path,
+) -> Result<Vec<YtDlpFinalizationSidecar>, YtDlpError> {
+    let mut entries = tokio::fs::read_dir(workspace)
+        .await
+        .map_err(|_| YtDlpError::WorkspaceUnavailable)?;
+    let destination_stem = destination
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or(YtDlpError::OutputUnavailable)?;
+    let mut sidecars = Vec::new();
+    let mut destination_names = std::collections::HashSet::new();
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|_| YtDlpError::WorkspaceUnavailable)?
+    {
+        let path = entry.path();
+        let Some(workspace_name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(rest) = workspace_name.strip_prefix("native-subtitle-") else {
+            continue;
+        };
+        let Some((index, suffix)) = rest.split_once('.') else {
+            return Err(YtDlpError::WorkspaceUnavailable);
+        };
+        if index.is_empty()
+            || !index.bytes().all(|byte| byte.is_ascii_digit())
+            || !safe_sidecar_suffix(suffix)
+        {
+            return Err(YtDlpError::WorkspaceUnavailable);
+        }
+        let metadata = tokio::fs::symlink_metadata(&path)
+            .await
+            .map_err(|_| YtDlpError::WorkspaceUnavailable)?;
+        if !metadata.file_type().is_file() {
+            return Err(YtDlpError::WorkspaceUnavailable);
+        }
+        let destination_name = format!("{destination_stem}.{suffix}");
+        if !destination_names.insert(destination_name.to_lowercase()) {
+            return Err(YtDlpError::WorkspaceUnavailable);
+        }
+        sidecars.push(YtDlpFinalizationSidecar {
+            workspace_name: workspace_name.to_owned(),
+            destination_name,
+            size: metadata.len(),
+        });
+    }
+    sidecars.sort_by(|left, right| left.workspace_name.cmp(&right.workspace_name));
+    Ok(sidecars)
+}
+
+fn safe_sidecar_suffix(suffix: &str) -> bool {
+    !suffix.is_empty()
+        && suffix.len() <= 240
+        && !suffix.starts_with('.')
+        && !suffix.ends_with('.')
+        && suffix != ".."
+        && !suffix.contains(['/', '\\', ':', '\0'])
+        && !suffix.chars().any(char::is_control)
+        && suffix
+            .rsplit_once('.')
+            .is_some_and(|(language, extension)| {
+                !language.is_empty()
+                    && !extension.is_empty()
+                    && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+}
+
+async fn publish_sidecars(
+    workspace: &Path,
+    destination: &Path,
+    sidecars: &[YtDlpFinalizationSidecar],
+) -> Result<(), DownloadEngineError> {
+    let destination_stem = destination
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or(YtDlpError::OutputUnavailable)?;
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+    for sidecar in sidecars {
+        let Some(suffix) = sidecar
+            .workspace_name
+            .strip_prefix("native-subtitle-")
+            .and_then(|rest| rest.split_once('.'))
+            .and_then(|(index, suffix)| {
+                (index.bytes().all(|byte| byte.is_ascii_digit()) && !index.is_empty())
+                    .then_some(suffix)
+            })
+            .filter(|suffix| safe_sidecar_suffix(suffix))
+        else {
+            return Err(YtDlpError::WorkspaceUnavailable.into());
+        };
+        let expected_destination_name = format!("{destination_stem}.{suffix}");
+        if sidecar.destination_name != expected_destination_name
+            || !safe_basename(&sidecar.workspace_name)
+            || !safe_basename(&sidecar.destination_name)
+            || destination.file_name().and_then(|name| name.to_str())
+                == Some(sidecar.destination_name.as_str())
+        {
+            return Err(YtDlpError::WorkspaceUnavailable.into());
+        }
+
+        let source = workspace.join(&sidecar.workspace_name);
+        let target = parent.join(&sidecar.destination_name);
+        let source_metadata = tokio::fs::symlink_metadata(&source).await?;
+        if !source_metadata.file_type().is_file() || source_metadata.len() != sidecar.size {
+            return Err(YtDlpError::WorkspaceUnavailable.into());
+        }
+        match tokio::fs::symlink_metadata(&target).await {
+            Ok(metadata) if metadata.file_type().is_file() => {
+                if files_equal(&source, &target).await? {
+                    continue;
+                }
+                return Err(YtDlpError::DestinationExists.into());
+            }
+            Ok(_) => return Err(YtDlpError::DestinationExists.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(DownloadEngineError::Io(error)),
+        }
+
+        match tokio::fs::hard_link(&source, &target).await {
+            Ok(()) => continue,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if files_equal(&source, &target).await? {
+                    continue;
+                }
+                return Err(YtDlpError::DestinationExists.into());
+            }
+            Err(_) => {}
+        }
+        let mut input = tokio::fs::File::open(&source).await?;
+        let mut output = match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .await
+        {
+            Ok(output) => output,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if files_equal(&source, &target).await? {
+                    continue;
+                }
+                return Err(YtDlpError::DestinationExists.into());
+            }
+            Err(error) => return Err(DownloadEngineError::Io(error)),
+        };
+        if let Err(error) = tokio::io::copy(&mut input, &mut output).await {
+            let _ = tokio::fs::remove_file(&target).await;
+            return Err(DownloadEngineError::Io(error));
+        }
+        output.sync_all().await?;
+    }
+    Ok(())
+}
+
+fn safe_basename(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 255
+        && !name.contains(['/', '\\', ':', '\0'])
+        && !name.chars().any(char::is_control)
+        && Path::new(name)
+            .file_name()
+            .and_then(|file_name| file_name.to_str())
+            == Some(name)
 }
 
 async fn prepare_workspace(path: &Path) -> Result<(), YtDlpError> {
@@ -2054,6 +2766,8 @@ async fn find_output_candidates(workspace: &Path) -> Result<Vec<PathBuf>, YtDlpE
             || name.contains(".part-Frag")
             || name.ends_with(".ytdl")
             || name.ends_with(".json")
+            || name.starts_with(".fetchx-")
+            || name.starts_with("native-subtitle-")
         {
             continue;
         }
@@ -3038,6 +3752,112 @@ mod tests {
     }
 
     #[test]
+    fn sponsorblock_categories_are_allowlisted_and_unique() {
+        assert_eq!(
+            parse_sponsorblock_categories("sponsor, intro").expect("valid categories"),
+            ["sponsor", "intro"]
+        );
+        assert!(parse_sponsorblock_categories("sponsor,unknown").is_err());
+        assert!(parse_sponsorblock_categories("sponsor,sponsor").is_err());
+        assert!(parse_sponsorblock_categories("sponsor,,intro").is_err());
+    }
+
+    #[test]
+    fn sponsorblock_segments_are_validated_and_clipped_to_media_duration() {
+        let segments = parse_sponsorblock_response(
+            br#"[{"category":"sponsor","segment":[3.0,12.0]}]"#,
+            vec!["sponsor"],
+            Duration::from_secs(10),
+        )
+        .expect("valid segment");
+        assert_eq!(
+            segments,
+            [MediaTimeRange {
+                start: Duration::from_secs(3),
+                end: Duration::from_secs(10),
+            }]
+        );
+        assert!(
+            parse_sponsorblock_response(
+                br#"[{"category":"intro","segment":[1.0,2.0]}]"#,
+                vec!["sponsor"],
+                Duration::from_secs(10),
+            )
+            .is_err()
+        );
+        assert!(
+            parse_sponsorblock_response(
+                br#"[{"category":"sponsor","segment":[10.0,12.0]}]"#,
+                vec!["sponsor"],
+                Duration::from_secs(10),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn video_ids_for_sponsorblock_are_restricted_to_path_safe_identifiers() {
+        assert!(is_safe_video_id("a1B2_-"));
+        assert!(!is_safe_video_id("../private"));
+        assert!(!is_safe_video_id(""));
+    }
+
+    #[test]
+    fn older_finalization_records_default_to_no_sidecars() {
+        let record: YtDlpFinalizationRecord =
+            serde_json::from_slice(br#"{"output_name":".fetchx-merged.mp4","output_size":12}"#)
+                .expect("legacy record remains readable");
+        assert!(record.sidecars.is_empty());
+    }
+
+    #[tokio::test]
+    async fn staged_subtitles_are_discovered_and_published_next_to_media()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let workspace = directory.path().join("workspace");
+        tokio::fs::create_dir(&workspace).await?;
+        tokio::fs::write(workspace.join("native-subtitle-0.en.srt"), b"English").await?;
+        tokio::fs::write(workspace.join("fetchx-ytdlp-metadata.json"), b"{}").await?;
+        tokio::fs::write(workspace.join("native-stream-0.mp4"), b"media").await?;
+        let destination = directory.path().join("video.mp4");
+
+        let sidecars = collect_staged_sidecars(&workspace, &destination).await?;
+        assert_eq!(sidecars.len(), 1);
+        assert_eq!(sidecars[0].destination_name, "video.en.srt");
+        assert_eq!(
+            find_output(&workspace).await?,
+            workspace.join("native-stream-0.mp4")
+        );
+        publish_sidecars(&workspace, &destination, &sidecars).await?;
+        assert_eq!(
+            tokio::fs::read(directory.path().join("video.en.srt")).await?,
+            b"English"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn subtitle_publication_does_not_overwrite_conflicting_sidecars()
+    -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let workspace = directory.path().join("workspace");
+        tokio::fs::create_dir(&workspace).await?;
+        tokio::fs::write(workspace.join("native-subtitle-0.en.srt"), b"Downloaded").await?;
+        let destination = directory.path().join("video.mp4");
+        let target = directory.path().join("video.en.srt");
+        tokio::fs::write(&target, b"Existing").await?;
+        let sidecars = collect_staged_sidecars(&workspace, &destination).await?;
+
+        assert!(
+            publish_sidecars(&workspace, &destination, &sidecars)
+                .await
+                .is_err()
+        );
+        assert_eq!(tokio::fs::read(target).await?, b"Existing");
+        Ok(())
+    }
+
+    #[test]
     fn selected_format_is_passed_as_a_distinct_ytdlp_argument() {
         let args = build_arguments(
             Path::new("workspace"),
@@ -3047,6 +3867,9 @@ mod tests {
             Some(4096),
             false,
             vec![],
+            false,
+            false,
+            "",
         );
         let format_index = args
             .iter()
@@ -3066,6 +3889,35 @@ mod tests {
     }
 
     #[test]
+    fn optional_native_postprocessing_flags_are_forwarded() {
+        let args = build_arguments(
+            Path::new("workspace"),
+            "https://example.test/video",
+            None,
+            None,
+            None,
+            true,
+            vec!["en".to_owned()],
+            true,
+            true,
+            "sponsor,intro",
+        );
+        for flag in [
+            "--write-subs",
+            "--write-auto-subs",
+            "--embed-subs",
+            "--embed-metadata",
+            "--sponsorblock-remove",
+        ] {
+            assert!(args.iter().any(|argument| argument == OsStr::new(flag)));
+        }
+        assert!(
+            args.iter()
+                .any(|argument| argument == OsStr::new("sponsor,intro"))
+        );
+    }
+
+    #[test]
     fn retry_arguments_resume_existing_partial_files_without_forcing_overwrite() {
         let args = build_arguments(
             Path::new("workspace"),
@@ -3075,6 +3927,9 @@ mod tests {
             None,
             false,
             vec![],
+            false,
+            false,
+            "",
         );
 
         assert!(args.iter().any(|arg| arg == OsStr::new("--continue")));
@@ -3095,6 +3950,9 @@ mod tests {
             None,
             false,
             vec![],
+            false,
+            false,
+            "",
         );
         let format_index = args
             .iter()
@@ -3126,6 +3984,9 @@ mod tests {
             None,
             false,
             vec![],
+            false,
+            false,
+            "",
         );
         let format_index = args
             .iter()
@@ -3237,7 +4098,8 @@ mod tests {
             if destination_already_published {
                 tokio::fs::hard_link(&output, &destination).await?;
             }
-            save_finalization_record(&workspace, &output, contents.len() as u64).await?;
+            save_finalization_record(&workspace, &output, contents.len() as u64, Vec::new())
+                .await?;
 
             let (_cancel_sender, cancellation) = watch::channel(false);
             let completed = engine.download(id, cancellation).await?;

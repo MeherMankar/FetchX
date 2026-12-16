@@ -63,6 +63,7 @@ fn ytdlp_engine_config() -> EngineConfig {
             executable_path: Some(ytdlp_executable()),
             download_subtitles: false,
             subtitle_langs: String::new(),
+            ..YtDlpConfig::default()
         },
         ..EngineConfig::default()
     }

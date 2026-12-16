@@ -197,6 +197,13 @@ pub struct YtDlpConfig {
     /// An empty string means "all available languages".
     #[serde(default)]
     pub subtitle_langs: String,
+    #[serde(default)]
+    pub embed_metadata: bool,
+    #[serde(default)]
+    pub embed_subtitles: bool,
+    /// Comma-separated SponsorBlock categories to remove.
+    #[serde(default)]
+    pub sponsorblock_remove: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

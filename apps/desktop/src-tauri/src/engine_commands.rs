@@ -3,6 +3,7 @@
 use crate::commands::AppState;
 use fetchx_core_services::config::{MetalinkConfig, NativeBuiltinsConfig};
 use fetchx_core_services::{ConfigError, EngineAvailability, EngineConfig};
+use fetchx_downloader::parse_sponsorblock_categories;
 use fetchx_models::{PostQueueAction, ResourcePolicy, ResourceProfile, WeeklyQueueSchedule};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -40,6 +41,12 @@ pub struct SaveYtDlpConfigRequest {
     pub download_subtitles: bool,
     #[serde(default)]
     pub subtitle_langs: String,
+    #[serde(default)]
+    pub embed_metadata: Option<bool>,
+    #[serde(default)]
+    pub embed_subtitles: Option<bool>,
+    #[serde(default)]
+    pub sponsorblock_remove: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -80,6 +87,9 @@ pub struct YtDlpConfigDto {
     pub enabled: bool,
     pub download_subtitles: bool,
     pub subtitle_langs: String,
+    pub embed_metadata: bool,
+    pub embed_subtitles: bool,
+    pub sponsorblock_remove: String,
 }
 
 impl From<&EngineConfig> for EngineConfigDto {
@@ -92,6 +102,9 @@ impl From<&EngineConfig> for EngineConfigDto {
                 enabled: config.yt_dlp.enabled,
                 download_subtitles: config.yt_dlp.download_subtitles,
                 subtitle_langs: config.yt_dlp.subtitle_langs.clone(),
+                embed_metadata: config.yt_dlp.embed_metadata,
+                embed_subtitles: config.yt_dlp.embed_subtitles,
+                sponsorblock_remove: config.yt_dlp.sponsorblock_remove.clone(),
             },
             resource_policy: config.resource_policy.clone(),
             weekly_queue_schedule: config.weekly_queue_schedule.clone(),
@@ -162,6 +175,18 @@ pub async fn save_engine_config(
     request: SaveEngineConfigRequest,
 ) -> Result<EngineConfigDto, EngineIpcError> {
     if request
+        .yt_dlp
+        .sponsorblock_remove
+        .as_deref()
+        .is_some_and(|value| parse_sponsorblock_categories(value).is_err())
+    {
+        return Err(EngineIpcError {
+            code: EngineIpcErrorCode::InvalidConfig,
+            message: "SponsorBlock categories must be valid comma-separated category names."
+                .to_owned(),
+        });
+    }
+    if request
         .metalink
         .as_ref()
         .is_some_and(|config| !config.enabled)
@@ -181,6 +206,15 @@ pub async fn save_engine_config(
     config.yt_dlp.executable_path = None;
     config.yt_dlp.download_subtitles = request.yt_dlp.download_subtitles;
     config.yt_dlp.subtitle_langs = request.yt_dlp.subtitle_langs.clone();
+    if let Some(embed_metadata) = request.yt_dlp.embed_metadata {
+        config.yt_dlp.embed_metadata = embed_metadata;
+    }
+    if let Some(embed_subtitles) = request.yt_dlp.embed_subtitles {
+        config.yt_dlp.embed_subtitles = embed_subtitles;
+    }
+    if let Some(categories) = request.yt_dlp.sponsorblock_remove {
+        config.yt_dlp.sponsorblock_remove = categories;
+    }
     if let Some(policy) = request.resource_policy {
         if let Some(proxy) = policy.desktop_proxy.as_ref() {
             proxy.validate().map_err(|error| EngineIpcError {

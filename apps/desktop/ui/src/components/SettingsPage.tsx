@@ -355,11 +355,19 @@ function YtDlpSubtitlesSection({
     cfg.yt_dlp.download_subtitles,
   );
   const [subtitleLangs, setSubtitleLangs] = useState(cfg.yt_dlp.subtitle_langs);
+  const [embedMetadata, setEmbedMetadata] = useState(cfg.yt_dlp.embed_metadata);
+  const [embedSubtitles, setEmbedSubtitles] = useState(cfg.yt_dlp.embed_subtitles);
+  const [sponsorblockRemove, setSponsorblockRemove] = useState(
+    cfg.yt_dlp.sponsorblock_remove,
+  );
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setDownloadSubtitles(cfg.yt_dlp.download_subtitles);
     setSubtitleLangs(cfg.yt_dlp.subtitle_langs);
+    setEmbedMetadata(cfg.yt_dlp.embed_metadata);
+    setEmbedSubtitles(cfg.yt_dlp.embed_subtitles);
+    setSponsorblockRemove(cfg.yt_dlp.sponsorblock_remove);
   }, [cfg.yt_dlp]);
 
   const save = async () => {
@@ -370,6 +378,9 @@ function YtDlpSubtitlesSection({
           enabled: cfg.yt_dlp.enabled,
           download_subtitles: downloadSubtitles,
           subtitle_langs: subtitleLangs.trim(),
+          embed_metadata: embedMetadata,
+          embed_subtitles: embedSubtitles,
+          sponsorblock_remove: sponsorblockRemove.trim(),
         },
         resource_policy: cfg.resource_policy,
         weekly_queue_schedule: cfg.weekly_queue_schedule,
@@ -422,6 +433,62 @@ function YtDlpSubtitlesSection({
           <p className="settings-hint">
             Comma-separated language codes (e.g. <code>en,fr</code>). Leave empty to
             download all available languages.
+          </p>
+        </div>
+      </div>
+      <div className="settings-row">
+        <span className="settings-label">Embed metadata</span>
+        <div className="settings-control">
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={embedMetadata}
+              disabled={busy}
+              onChange={(event) => setEmbedMetadata(event.target.checked)}
+            />
+            <span className="toggle-track"><span className="toggle-thumb" /></span>
+            <span>{embedMetadata ? "Enabled" : "Disabled"}</span>
+          </label>
+          <p className="settings-hint">
+            Write the extracted title and description into supported media containers.
+          </p>
+        </div>
+      </div>
+      <div className="settings-row">
+        <span className="settings-label">Embed subtitles</span>
+        <div className="settings-control">
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={embedSubtitles}
+              disabled={busy}
+              onChange={(event) => setEmbedSubtitles(event.target.checked)}
+            />
+            <span className="toggle-track"><span className="toggle-thumb" /></span>
+            <span>{embedSubtitles ? "Enabled" : "Disabled"}</span>
+          </label>
+          <p className="settings-hint">
+            Add available subtitle tracks to MP4 or Matroska video files.
+          </p>
+        </div>
+      </div>
+      <div className="settings-row">
+        <label className="settings-label" htmlFor="sponsorblock-categories">
+          SponsorBlock categories
+        </label>
+        <div className="settings-control">
+          <input
+            id="sponsorblock-categories"
+            className="settings-input"
+            value={sponsorblockRemove}
+            placeholder="sponsor,intro"
+            disabled={busy}
+            onChange={(event) => setSponsorblockRemove(event.target.value)}
+          />
+          <p className="settings-hint">
+            Comma-separated categories: sponsor, intro, outro, selfpromo, preview, filler,
+            interaction, music_offtopic, poi_highlight. Segment removal requires FFmpeg and
+            re-encodes affected media.
           </p>
         </div>
       </div>
