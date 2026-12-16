@@ -19,7 +19,9 @@ use crate::{
     TorrentSeedState, TorrentSourceType, maintenance::CURRENT_SCHEMA_VERSION,
 };
 
-pub const EXPORT_FORMAT_VERSION: u32 = 2;
+pub const EXPORT_FORMAT_VERSION: u32 = 3;
+const EXPORT_FORMAT_V1_SCHEMA_VERSION: i64 = 14;
+const EXPORT_FORMAT_V2_SCHEMA_VERSION: i64 = 15;
 const MAX_EXPORT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_EXPORTED_DOWNLOADS: usize = 50_000;
 
@@ -278,6 +280,10 @@ fn validate_export_shape(value: &serde_json::Value) -> Result<(), StorageError> 
             "torrent_metadata",
         ],
     )?;
+    let export_format_version = value
+        .get("export_format_version")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| invalid_export_shape("export format version is missing"))?;
     for item in array_field(value, "downloads")? {
         object_has_only(
             item,
@@ -297,10 +303,11 @@ fn validate_export_shape(value: &serde_json::Value) -> Result<(), StorageError> 
         let source = item
             .get("source")
             .ok_or_else(|| invalid_export_shape("download source is missing"))?;
-        object_has_only(
-            source,
-            &["url", "engine", "yt_dlp_format", "yt_dlp_audio_format"],
-        )?;
+        let mut source_fields = vec!["url", "engine", "yt_dlp_format", "yt_dlp_audio_format"];
+        if export_format_version >= u64::from(EXPORT_FORMAT_VERSION) {
+            source_fields.extend(["download_subtitles", "subtitle_langs"]);
+        }
+        object_has_only(source, &source_fields)?;
         let progress = item
             .get("progress")
             .ok_or_else(|| invalid_export_shape("download progress is missing"))?;
@@ -408,15 +415,22 @@ fn validate_export(
     document: &mut DatabaseExport,
     allowed_download_root: &Path,
 ) -> Result<(), StorageError> {
-    if !matches!(document.export_format_version, 1 | EXPORT_FORMAT_VERSION) {
+    if !matches!(
+        document.export_format_version,
+        1 | 2 | EXPORT_FORMAT_VERSION
+    ) {
         return Err(StorageError::Maintenance(format!(
             "unsupported export format version {}",
             document.export_format_version
         )));
     }
-    let supports_previous_schema = document.export_format_version == 1
-        && document.schema_version == CURRENT_SCHEMA_VERSION - 1;
-    if document.schema_version != CURRENT_SCHEMA_VERSION && !supports_previous_schema {
+    let supported_schema = match document.export_format_version {
+        1 => document.schema_version == EXPORT_FORMAT_V1_SCHEMA_VERSION,
+        2 => document.schema_version == EXPORT_FORMAT_V2_SCHEMA_VERSION,
+        EXPORT_FORMAT_VERSION => document.schema_version == CURRENT_SCHEMA_VERSION,
+        _ => false,
+    };
+    if !supported_schema {
         return Err(StorageError::Maintenance(format!(
             "unsupported export schema version {}",
             document.schema_version
@@ -853,11 +867,12 @@ async fn activate_export(
         let error = item.error();
         sqlx::query(
             "INSERT INTO downloads (
-                id, source_url, engine_kind, yt_dlp_format, yt_dlp_audio_format, filename, destination, status, priority,
+                id, source_url, engine_kind, yt_dlp_format, yt_dlp_audio_format,
+                download_subtitles, subtitle_langs, filename, destination, status, priority,
                 downloaded_bytes, total_bytes, speed_bytes_per_second,
                 estimated_remaining_seconds, created_at, updated_at, error_code, error_message,
                 queue_order
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(item.id().to_string())
         .bind(item.source().url())
@@ -868,6 +883,8 @@ async fn activate_export(
                 .yt_dlp_audio_format()
                 .map(YtDlpAudioFormat::as_str),
         )
+        .bind(item.source().download_subtitles().map(i64::from))
+        .bind(item.source().subtitle_langs())
         .bind(item.filename().as_str())
         .bind(destination)
         .bind(enum_text(item.status())?)
@@ -1039,7 +1056,10 @@ mod tests {
     };
 
     use super::validate_import_path;
-    use super::{Database, EXPORT_FORMAT_VERSION};
+    use super::{
+        Database, EXPORT_FORMAT_V1_SCHEMA_VERSION, EXPORT_FORMAT_V2_SCHEMA_VERSION,
+        EXPORT_FORMAT_VERSION,
+    };
     use crate::DownloadRepository;
 
     fn item(
@@ -1161,7 +1181,8 @@ mod tests {
         let created_at = Timestamp::now()?;
         let id = DownloadId::new();
         let source = DownloadSource::new("https://example.test/watch", EngineKind::YtDlp)?
-            .with_yt_dlp_audio_format(YtDlpAudioFormat::Mp3)?;
+            .with_yt_dlp_audio_format(YtDlpAudioFormat::Mp3)?
+            .with_yt_dlp_subtitle_options(Some(true), Some("en,fr".to_owned()))?;
         let audio_item = DownloadItem::new(
             id,
             source,
@@ -1187,6 +1208,8 @@ mod tests {
             imported.source().yt_dlp_audio_format(),
             Some(YtDlpAudioFormat::Mp3)
         );
+        assert_eq!(imported.source().download_subtitles(), Some(true));
+        assert_eq!(imported.source().subtitle_langs(), Some("en,fr"));
         close(target_database).await;
         Ok(())
     }
@@ -1360,16 +1383,33 @@ mod tests {
         source_database.export_to(&export_path).await?;
         close(source_database).await;
 
+        let version_two_path = directory.path().join("version-two-export.json");
+        let mut version_two: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&export_path)?)?;
+        version_two["export_format_version"] = serde_json::json!(2);
+        version_two["schema_version"] = serde_json::json!(EXPORT_FORMAT_V2_SCHEMA_VERSION);
+        std::fs::write(&version_two_path, serde_json::to_vec(&version_two)?)?;
+
+        let target_database = Database::connect_path(directory.path().join("target.db")).await?;
+        target_database
+            .import_from(&version_two_path, &downloads)
+            .await?;
+        assert!(
+            target_database
+                .downloads()
+                .get(source_item.id())
+                .await?
+                .is_some()
+        );
+
         let mut export: serde_json::Value = serde_json::from_slice(&std::fs::read(&export_path)?)?;
         export["export_format_version"] = serde_json::json!(1);
-        export["schema_version"] =
-            serde_json::json!(crate::maintenance::CURRENT_SCHEMA_VERSION - 1);
+        export["schema_version"] = serde_json::json!(EXPORT_FORMAT_V1_SCHEMA_VERSION);
         if let Some(source) = export["downloads"][0]["source"].as_object_mut() {
             source.remove("yt_dlp_audio_format");
         }
         std::fs::write(&export_path, serde_json::to_vec(&export)?)?;
 
-        let target_database = Database::connect_path(directory.path().join("target.db")).await?;
         target_database
             .import_from(&export_path, &downloads)
             .await?;

@@ -35,3 +35,4 @@ apps/android/*.log
 .cargo
 apps/browser/extension/*.zip
 /plugins/*/
+.tmp

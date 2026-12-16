@@ -193,6 +193,27 @@ impl DownloadSource {
         Ok(self)
     }
 
+    pub fn with_yt_dlp_subtitle_options(
+        mut self,
+        download_subtitles: Option<bool>,
+        subtitle_langs: Option<String>,
+    ) -> Result<Self, DownloadSourceError> {
+        if (download_subtitles.is_some() || subtitle_langs.is_some())
+            && self.engine != EngineKind::YtDlp
+        {
+            return Err(DownloadSourceError::InvalidYtDlpSubtitleSettings);
+        }
+        if subtitle_langs
+            .as_ref()
+            .is_some_and(|languages| languages.len() > 256)
+        {
+            return Err(DownloadSourceError::InvalidYtDlpSubtitleSettings);
+        }
+        self.download_subtitles = download_subtitles;
+        self.subtitle_langs = subtitle_langs;
+        Ok(self)
+    }
+
     fn is_valid_yt_dlp_format_selector(selector: &str) -> bool {
         if selector.is_empty() || selector.len() > 128 {
             return false;
@@ -491,6 +512,8 @@ pub enum DownloadSourceError {
         "yt-dlp audio format must be mp3 or m4a for a yt-dlp source without a selected video format"
     )]
     InvalidYtDlpAudioFormat,
+    #[error("yt-dlp subtitle settings require a yt-dlp source and at most 256 language characters")]
+    InvalidYtDlpSubtitleSettings,
     #[error("magnet URI must contain one valid BitTorrent info hash and safe optional trackers")]
     InvalidMagnetUri,
     #[error("torrent file source must be a local .torrent file using a torrent engine")]
@@ -541,8 +564,8 @@ impl TryFrom<DownloadSourceRepr> for DownloadSource {
             (Some(_), Some(_)) => return Err(DownloadSourceError::InvalidYtDlpAudioFormat),
         };
         source.proxy_url = value.proxy_url;
-        source.download_subtitles = value.download_subtitles;
-        source.subtitle_langs = value.subtitle_langs;
+        source =
+            source.with_yt_dlp_subtitle_options(value.download_subtitles, value.subtitle_langs)?;
         Ok(source)
     }
 }
@@ -1113,6 +1136,30 @@ mod tests {
                 .is_err()
         );
         assert!(YtDlpAudioFormat::try_from("flac").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn source_validates_and_round_trips_ytdlp_subtitle_options()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = DownloadSource::new("https://example.com/video", EngineKind::YtDlp)?
+            .with_yt_dlp_subtitle_options(Some(true), Some("en,fr".to_owned()))?;
+        let json = serde_json::to_string(&source)?;
+        let restored: DownloadSource = serde_json::from_str(&json)?;
+        assert_eq!(restored, source);
+        assert_eq!(restored.download_subtitles(), Some(true));
+        assert_eq!(restored.subtitle_langs(), Some("en,fr"));
+
+        assert!(matches!(
+            DownloadSource::new("https://example.com/file", EngineKind::DirectHttp)?
+                .with_yt_dlp_subtitle_options(Some(true), None),
+            Err(DownloadSourceError::InvalidYtDlpSubtitleSettings)
+        ));
+        assert!(matches!(
+            DownloadSource::new("https://example.com/video", EngineKind::YtDlp)?
+                .with_yt_dlp_subtitle_options(Some(true), Some("x".repeat(257))),
+            Err(DownloadSourceError::InvalidYtDlpSubtitleSettings)
+        ));
         Ok(())
     }
 

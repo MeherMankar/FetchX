@@ -10,8 +10,8 @@ use std::{
 
 use fetchx_core::{DownloadStateMachine, StateMachineError};
 use fetchx_models::{
-    DownloadId, DownloadItem, DownloadProgress, DownloadStatus, EngineKind, Timestamp,
-    YtDlpAudioFormat,
+    DownloadId, DownloadItem, DownloadProgress, DownloadSource, DownloadStatus, EngineKind,
+    Timestamp, YtDlpAudioFormat,
 };
 use fetchx_storage::DownloadRepository;
 use serde::{Deserialize, Serialize};
@@ -623,19 +623,12 @@ where
         if audio_format.is_some() {
             return Err(YtDlpError::NativePostprocessingUnsupported.into());
         }
-        let download_subtitles = match item.source().download_subtitles() {
-            Some(override_val) => override_val,
-            None => self.download_subtitles,
-        } || self.embed_subtitles;
-        let subtitle_languages = match item.source().subtitle_langs() {
-            Some(override_langs) if !override_langs.trim().is_empty() => override_langs
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
-            _ => self.subtitle_langs.clone(),
-        };
+        let (download_subtitles, subtitle_languages) = resolve_subtitle_options(
+            item.source(),
+            self.download_subtitles,
+            &self.subtitle_langs,
+            self.embed_subtitles,
+        );
         let arguments = build_arguments(
             &workspace,
             url.as_str(),
@@ -1500,6 +1493,28 @@ fn parse_optional_float(value: &str) -> Result<Option<u64>, YtDlpError> {
 
 fn is_unknown(value: &str) -> bool {
     value.is_empty() || matches!(value, "NA" | "None" | "none" | "N/A")
+}
+
+fn resolve_subtitle_options(
+    source: &DownloadSource,
+    default_download_subtitles: bool,
+    default_languages: &[String],
+    embed_subtitles: bool,
+) -> (bool, Vec<String>) {
+    let download_subtitles = source
+        .download_subtitles()
+        .unwrap_or(default_download_subtitles)
+        || embed_subtitles;
+    let languages = match source.subtitle_langs() {
+        Some(override_languages) if !override_languages.trim().is_empty() => override_languages
+            .split(',')
+            .map(str::trim)
+            .filter(|language| !language.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        _ => default_languages.to_vec(),
+    };
+    (download_subtitles, languages)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2871,7 +2886,7 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use fetchx_models::{DownloadId, DownloadSource, FileName};
+    use fetchx_models::{DownloadId, DownloadSource, EngineKind, FileName};
     use fetchx_storage::{Database, DownloadRepository};
 
     use super::*;
@@ -3915,6 +3930,41 @@ mod tests {
             args.iter()
                 .any(|argument| argument == OsStr::new("sponsor,intro"))
         );
+    }
+
+    #[test]
+    fn per_download_subtitle_preferences_override_engine_defaults() -> Result<(), Box<dyn Error>> {
+        let source = DownloadSource::new("https://example.test/video", EngineKind::YtDlp)?
+            .with_yt_dlp_subtitle_options(Some(true), Some("fr, ja".to_owned()))?;
+        let (enabled, languages) =
+            resolve_subtitle_options(&source, false, &["en".to_owned()], false);
+        assert!(enabled);
+        assert_eq!(languages, ["fr", "ja"]);
+
+        let arguments = build_arguments(
+            Path::new("workspace"),
+            "https://example.test/video",
+            None,
+            None,
+            None,
+            enabled,
+            languages,
+            false,
+            false,
+            "",
+        );
+        let language_option = arguments
+            .iter()
+            .position(|argument| argument == OsStr::new("--sub-langs"))
+            .expect("subtitle language option is present");
+        assert_eq!(arguments[language_option + 1], OsStr::new("fr,ja"));
+
+        let disabled_source = DownloadSource::new("https://example.test/video", EngineKind::YtDlp)?
+            .with_yt_dlp_subtitle_options(Some(false), None)?;
+        let (disabled, _) =
+            resolve_subtitle_options(&disabled_source, true, &["en".to_owned()], false);
+        assert!(!disabled);
+        Ok(())
     }
 
     #[test]

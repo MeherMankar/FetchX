@@ -282,6 +282,102 @@ async fn repository_persists_ytdlp_audio_format_on_create_and_update() -> Result
 }
 
 #[tokio::test]
+async fn repository_persists_ytdlp_subtitle_options_across_updates() -> Result<(), Box<dyn Error>> {
+    let database = Database::connect("sqlite::memory:").await?;
+    let repository = database.downloads();
+    let id = DownloadId::new();
+    let mut download = DownloadItem::new(
+        id,
+        DownloadSource::new("https://example.test/video", EngineKind::YtDlp)?
+            .with_yt_dlp_subtitle_options(Some(true), Some("en,fr".to_owned()))?,
+        FileName::new("video.mp4")?,
+        PathBuf::from("downloads/video.mp4"),
+        Timestamp::now()?,
+    );
+
+    repository.create(&download).await?;
+    let created = repository
+        .get(id)
+        .await?
+        .expect("subtitle-enabled download exists");
+    assert_eq!(created.source().download_subtitles(), Some(true));
+    assert_eq!(created.source().subtitle_langs(), Some("en,fr"));
+
+    download.set_priority_at(DownloadPriority::High, Timestamp::now()?)?;
+    repository.update(&download).await?;
+    assert!(
+        repository
+            .update_if_status_current(&download, DownloadStatus::Queued)
+            .await?
+    );
+    let updated = repository
+        .get(id)
+        .await?
+        .expect("updated subtitle-enabled download exists");
+    assert_eq!(updated.source().download_subtitles(), Some(true));
+    assert_eq!(updated.source().subtitle_langs(), Some("en,fr"));
+
+    let disabled_id = DownloadId::new();
+    let disabled_download = DownloadItem::new(
+        disabled_id,
+        DownloadSource::new("https://example.test/disabled-video", EngineKind::YtDlp)?
+            .with_yt_dlp_subtitle_options(Some(false), None)?,
+        FileName::new("disabled.mp4")?,
+        PathBuf::from("downloads/disabled.mp4"),
+        Timestamp::now()?,
+    );
+    repository.create(&disabled_download).await?;
+    assert_eq!(
+        repository
+            .get(disabled_id)
+            .await?
+            .expect("subtitle-disabled download exists")
+            .source()
+            .download_subtitles(),
+        Some(false)
+    );
+
+    let invalid_flag = sqlx::query("UPDATE downloads SET download_subtitles = 2 WHERE id = ?")
+        .bind(id.to_string())
+        .execute(database.pool())
+        .await
+        .expect_err("SQLite must reject invalid subtitle flag values");
+    assert!(invalid_flag.to_string().contains("CHECK constraint failed"));
+    let oversized_languages = sqlx::query("UPDATE downloads SET subtitle_langs = ? WHERE id = ?")
+        .bind("x".repeat(257))
+        .bind(id.to_string())
+        .execute(database.pool())
+        .await
+        .expect_err("SQLite must reject oversized subtitle language lists");
+    assert!(
+        oversized_languages
+            .to_string()
+            .contains("CHECK constraint failed")
+    );
+
+    let direct_download = DownloadItem::new(
+        DownloadId::new(),
+        DownloadSource::new("https://example.test/file.bin", EngineKind::DirectHttp)?,
+        FileName::new("file.bin")?,
+        PathBuf::from("downloads/file.bin"),
+        Timestamp::now()?,
+    );
+    let direct_id = direct_download.id();
+    repository.create(&direct_download).await?;
+    let invalid_engine = sqlx::query("UPDATE downloads SET download_subtitles = 1 WHERE id = ?")
+        .bind(direct_id.to_string())
+        .execute(database.pool())
+        .await
+        .expect_err("SQLite must reject subtitle settings for direct downloads");
+    assert!(
+        invalid_engine
+            .to_string()
+            .contains("CHECK constraint failed")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn repository_persists_auto_and_non_ytdlp_downloads_without_a_format()
 -> Result<(), Box<dyn Error>> {
     let database = Database::connect("sqlite::memory:").await?;

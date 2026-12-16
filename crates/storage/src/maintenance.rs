@@ -15,7 +15,7 @@ use sqlx::{Row, SqlitePool, migrate::Migration};
 use crate::{Database, StorageError, database::MIGRATOR};
 
 pub const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 1;
-pub const CURRENT_SCHEMA_VERSION: i64 = 15;
+pub const CURRENT_SCHEMA_VERSION: i64 = 16;
 static SNAPSHOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const REQUIRED_TABLES: &[&str] = &[
@@ -781,7 +781,7 @@ mod tests {
     use super::*;
     use crate::{Database, DatabaseSchemaState};
 
-    async fn create_version_10_database(path: &Path) -> Result<(), Box<dyn Error>> {
+    async fn create_database_at_version(path: &Path, version: usize) -> Result<(), Box<dyn Error>> {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
@@ -791,7 +791,7 @@ mod tests {
             .connect_with(options)
             .await?;
         let migrator = Migrator {
-            migrations: Cow::Owned(MIGRATOR.iter().take(10).cloned().collect()),
+            migrations: Cow::Owned(MIGRATOR.iter().take(version).cloned().collect()),
             ..Migrator::DEFAULT
         };
         migrator.run(&pool).await?;
@@ -944,7 +944,7 @@ mod tests {
     -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("old.db");
-        create_version_10_database(&path).await?;
+        create_database_at_version(&path, 10).await?;
         let database = Database::connect_path(&path).await?;
         assert_eq!(
             database.check().await?.schema.database_schema_version,
@@ -966,6 +966,55 @@ mod tests {
             snapshot_check.schema.state,
             DatabaseSchemaState::MigrationRequired
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migration_from_v15_preserves_download_rows_and_defaults_new_options()
+    -> Result<(), Box<dyn Error>> {
+        use fetchx_models::{DownloadId, Timestamp};
+
+        use crate::DownloadRepository as _;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("v15.db");
+        create_database_at_version(&path, 15).await?;
+        let old_database = Database::open_existing_path(&path).await?;
+        let id = DownloadId::new();
+        let timestamp = i64::try_from(Timestamp::now()?.as_unix_millis())?;
+        sqlx::query(
+            "INSERT INTO downloads (
+                id, source_url, engine_kind, filename, destination, status, priority,
+                downloaded_bytes, created_at, updated_at, queue_order
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)",
+        )
+        .bind(id.to_string())
+        .bind("https://example.test/video")
+        .bind("yt_dlp")
+        .bind("video.mp4")
+        .bind("downloads/video.mp4")
+        .bind("queued")
+        .bind("normal")
+        .bind(timestamp)
+        .bind(timestamp)
+        .execute(old_database.pool())
+        .await?;
+        let pool = old_database.pool().clone();
+        drop(old_database);
+        pool.close().await;
+
+        let database = Database::connect_path(&path).await?;
+        assert_eq!(
+            database.check().await?.schema.database_schema_version,
+            Some(CURRENT_SCHEMA_VERSION)
+        );
+        let migrated = database
+            .downloads()
+            .get(id)
+            .await?
+            .ok_or("existing download was lost during migration")?;
+        assert_eq!(migrated.source().download_subtitles(), None);
+        assert_eq!(migrated.source().subtitle_langs(), None);
         Ok(())
     }
 
@@ -1075,7 +1124,7 @@ mod tests {
     -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("old.db");
-        create_version_10_database(&path).await?;
+        create_database_at_version(&path, 10).await?;
         let setup = Database::open_existing_path(&path).await?;
         sqlx::query("CREATE TABLE downloads_new (id TEXT)")
             .execute(&setup.pool)

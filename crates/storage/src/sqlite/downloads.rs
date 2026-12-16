@@ -32,18 +32,25 @@ impl DownloadRepository for SqliteDownloadRepository {
 
         sqlx::query(
             "INSERT INTO downloads (
-                id, source_url, engine_kind, yt_dlp_format, yt_dlp_audio_format, filename, destination, status, priority,
+                id, source_url, engine_kind, yt_dlp_format, yt_dlp_audio_format,
+                download_subtitles, subtitle_langs, filename, destination, status, priority,
                 downloaded_bytes, total_bytes, speed_bytes_per_second,
                 estimated_remaining_seconds, created_at, updated_at, error_code, error_message,
                 queue_order, queue_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 (SELECT COALESCE(MAX(queue_order), 0) + 1 FROM downloads), ?)",
         )
         .bind(item.id().to_string())
         .bind(item.source().url())
         .bind(engine_to_str(item.source().engine()))
         .bind(item.source().yt_dlp_format())
-        .bind(item.source().yt_dlp_audio_format().map(YtDlpAudioFormat::as_str))
+        .bind(
+            item.source()
+                .yt_dlp_audio_format()
+                .map(YtDlpAudioFormat::as_str),
+        )
+        .bind(item.source().download_subtitles().map(i64::from))
+        .bind(item.source().subtitle_langs())
         .bind(item.filename().as_str())
         .bind(destination)
         .bind(status_to_str(item.status()))
@@ -83,7 +90,8 @@ impl DownloadRepository for SqliteDownloadRepository {
 
     async fn get(&self, id: DownloadId) -> Result<Option<DownloadItem>, StorageError> {
         let row = sqlx::query(
-            "SELECT id, source_url, engine_kind, yt_dlp_format, yt_dlp_audio_format, filename, destination, status, priority,
+            "SELECT id, source_url, engine_kind, yt_dlp_format, yt_dlp_audio_format,
+                    download_subtitles, subtitle_langs, filename, destination, status, priority,
                     downloaded_bytes, total_bytes, speed_bytes_per_second,
                     estimated_remaining_seconds, created_at, updated_at, error_code, error_message,
                     queue_id
@@ -99,7 +107,8 @@ impl DownloadRepository for SqliteDownloadRepository {
 
     async fn list(&self) -> Result<Vec<DownloadItem>, StorageError> {
         let rows = sqlx::query(
-            "SELECT id, source_url, engine_kind, yt_dlp_format, yt_dlp_audio_format, filename, destination, status, priority,
+            "SELECT id, source_url, engine_kind, yt_dlp_format, yt_dlp_audio_format,
+                    download_subtitles, subtitle_langs, filename, destination, status, priority,
                     downloaded_bytes, total_bytes, speed_bytes_per_second,
                     estimated_remaining_seconds, created_at, updated_at, error_code, error_message,
                     queue_id
@@ -115,7 +124,8 @@ impl DownloadRepository for SqliteDownloadRepository {
     async fn list_completed(&self, limit: usize) -> Result<Vec<DownloadItem>, StorageError> {
         let limit_i64 = limit.min(10_000) as i64;
         let rows = sqlx::query(
-            "SELECT id, source_url, engine_kind, yt_dlp_format, yt_dlp_audio_format, filename, destination, status, priority,
+            "SELECT id, source_url, engine_kind, yt_dlp_format, yt_dlp_audio_format,
+                    download_subtitles, subtitle_langs, filename, destination, status, priority,
                     downloaded_bytes, total_bytes, speed_bytes_per_second,
                     estimated_remaining_seconds, created_at, updated_at, error_code, error_message,
                     queue_id
@@ -268,7 +278,8 @@ impl DownloadRepository for SqliteDownloadRepository {
 
         let result = sqlx::query(
             "UPDATE downloads SET
-                source_url = ?, engine_kind = ?, yt_dlp_format = ?, yt_dlp_audio_format = ?, filename = ?, destination = ?, status = ?,
+                source_url = ?, engine_kind = ?, yt_dlp_format = ?, yt_dlp_audio_format = ?,
+                download_subtitles = ?, subtitle_langs = ?, filename = ?, destination = ?, status = ?,
                 priority = ?, downloaded_bytes = ?, total_bytes = ?,
                 speed_bytes_per_second = ?, estimated_remaining_seconds = ?,
                 created_at = ?, updated_at = ?, error_code = ?, error_message = ?, queue_id = ?
@@ -278,6 +289,8 @@ impl DownloadRepository for SqliteDownloadRepository {
         .bind(engine_to_str(item.source().engine()))
         .bind(item.source().yt_dlp_format())
         .bind(item.source().yt_dlp_audio_format().map(YtDlpAudioFormat::as_str))
+        .bind(item.source().download_subtitles().map(i64::from))
+        .bind(item.source().subtitle_langs())
         .bind(item.filename().as_str())
         .bind(destination)
         .bind(status_to_str(item.status()))
@@ -378,7 +391,8 @@ async fn conditional_update(
         .transpose()?;
     let result = sqlx::query(
         "UPDATE downloads SET
-            source_url = ?, engine_kind = ?, yt_dlp_format = ?, yt_dlp_audio_format = ?, filename = ?, destination = ?, status = ?,
+            source_url = ?, engine_kind = ?, yt_dlp_format = ?, yt_dlp_audio_format = ?,
+            download_subtitles = ?, subtitle_langs = ?, filename = ?, destination = ?, status = ?,
             priority = ?, downloaded_bytes = ?, total_bytes = ?,
             speed_bytes_per_second = ?, estimated_remaining_seconds = ?,
             created_at = ?, updated_at = ?, error_code = ?, error_message = ?, queue_id = ?
@@ -387,7 +401,13 @@ async fn conditional_update(
     .bind(item.source().url())
     .bind(engine_to_str(item.source().engine()))
     .bind(item.source().yt_dlp_format())
-    .bind(item.source().yt_dlp_audio_format().map(YtDlpAudioFormat::as_str))
+    .bind(
+        item.source()
+            .yt_dlp_audio_format()
+            .map(YtDlpAudioFormat::as_str),
+    )
+    .bind(item.source().download_subtitles().map(i64::from))
+    .bind(item.source().subtitle_langs())
     .bind(item.filename().as_str())
     .bind(destination)
     .bind(status_to_str(item.status()))
@@ -445,6 +465,19 @@ fn row_to_item(row: SqliteRow) -> Result<DownloadItem, StorageError> {
     let engine = engine_from_str(&engine_text)?;
     let yt_dlp_format: Option<String> = row.try_get("yt_dlp_format")?;
     let yt_dlp_audio_format: Option<String> = row.try_get("yt_dlp_audio_format")?;
+    let download_subtitles: Option<i64> = row.try_get("download_subtitles")?;
+    let download_subtitles = match download_subtitles {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        None => None,
+        Some(_) => {
+            return Err(StorageError::invalid_data(
+                "download_subtitles",
+                "subtitle override must be zero, one, or null",
+            ));
+        }
+    };
+    let subtitle_langs: Option<String> = row.try_get("subtitle_langs")?;
     let source = DownloadSource::new(source_url, engine)
         .and_then(|source| match yt_dlp_format {
             Some(format_id) => source.with_yt_dlp_format(format_id),
@@ -455,6 +488,7 @@ fn row_to_item(row: SqliteRow) -> Result<DownloadItem, StorageError> {
                 .and_then(|audio_format| source.with_yt_dlp_audio_format(audio_format)),
             None => Ok(source),
         })
+        .and_then(|source| source.with_yt_dlp_subtitle_options(download_subtitles, subtitle_langs))
         .map_err(|error| StorageError::invalid_data("source_url", error.to_string()))?;
 
     let filename_text: String = row.try_get("filename")?;

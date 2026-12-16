@@ -91,6 +91,11 @@ pub(crate) static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| Migrator {
             "add_queue_definitions",
             include_str!("../../../migrations/0015_add_queue_definitions.sql"),
         ),
+        embedded_migration(
+            16,
+            "add_ytdlp_subtitle_options",
+            include_str!("../../../migrations/0016_add_ytdlp_subtitle_options.sql"),
+        ),
     ]),
     ..Migrator::DEFAULT
 });

@@ -169,6 +169,7 @@ struct DownloadFormatOptions {
     engine: EngineKind,
     format_id: Option<String>,
     audio_format: Option<YtDlpAudioFormat>,
+    subtitle_options: Option<(bool, String)>,
 }
 
 // ── Public DownloadService type exposed via UniFFI ────────────────────────
@@ -556,6 +557,7 @@ impl DownloadService {
                 engine,
                 format_id: None,
                 audio_format: None,
+                subtitle_options: None,
             },
         )
     }
@@ -579,6 +581,7 @@ impl DownloadService {
                 engine,
                 format_id: None,
                 audio_format: None,
+                subtitle_options: None,
             },
         )?;
         let checksum_path = checksum_sidecar_path(Path::new(&destination));
@@ -844,6 +847,31 @@ impl DownloadService {
         format_id: Option<String>,
         audio_format: Option<String>,
     ) -> Result<String, MobileApiError> {
+        self.add_media_download_with_subtitle_options(
+            url,
+            filename,
+            destination,
+            priority,
+            format_id,
+            audio_format,
+            None,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "This helper preserves the existing media-download contract while adding per-download subtitle options."
+    )]
+    fn add_media_download_with_subtitle_options(
+        &self,
+        url: String,
+        filename: String,
+        destination: String,
+        priority: DownloadPriorityDto,
+        format_id: Option<String>,
+        audio_format: Option<String>,
+        subtitle_options: Option<(bool, String)>,
+    ) -> Result<String, MobileApiError> {
         let audio_format = audio_format
             .as_deref()
             .map(YtDlpAudioFormat::try_from)
@@ -868,6 +896,7 @@ impl DownloadService {
                 engine,
                 format_id,
                 audio_format,
+                subtitle_options,
             },
         )
     }
@@ -950,6 +979,7 @@ impl DownloadService {
             engine,
             format_id,
             audio_format,
+            subtitle_options,
         } = format_options;
         // Validate inputs before locking the inner service.
         if url.trim().is_empty() {
@@ -983,6 +1013,13 @@ impl DownloadService {
                 (None, Some(audio_format)) => source.with_yt_dlp_audio_format(audio_format),
                 (None, None) => Ok(source),
                 _ => Err(fetchx_models::DownloadSourceError::InvalidYtDlpAudioFormat),
+            })
+            .and_then(|source| match subtitle_options {
+                Some((enabled, languages)) => {
+                    let subtitle_langs = (!languages.trim().is_empty()).then_some(languages);
+                    source.with_yt_dlp_subtitle_options(Some(enabled), subtitle_langs)
+                }
+                None => Ok(source),
             })
             .map_err(|e| MobileApiError::Validation(e.to_string()))?;
         let dest = PathBuf::from(&destination);
@@ -1020,7 +1057,7 @@ impl DownloadService {
 
     // ── New parity features ───────────────────────────────────────────────
 
-    /// Add a media download, optionally writing subtitles.
+    /// Add a media download with per-download subtitle settings.
     #[expect(
         clippy::too_many_arguments,
         reason = "This UniFFI method mirrors the existing Android bridge contract."
@@ -1036,19 +1073,14 @@ impl DownloadService {
         download_subtitles: bool,
         subtitle_langs: String,
     ) -> Result<String, MobileApiError> {
-        if download_subtitles || subtitle_langs != "en" {
-            return Err(MobileApiError::Validation(
-                "Per-download subtitle overrides cannot be persisted yet; configure app-wide subtitle settings instead."
-                    .to_owned(),
-            ));
-        }
-        self.add_media_download(
+        self.add_media_download_with_subtitle_options(
             url,
             filename,
             destination,
             priority,
             format_id,
             audio_format,
+            Some((download_subtitles, subtitle_langs)),
         )
     }
 
@@ -2207,12 +2239,15 @@ mod tests {
     }
 
     #[test]
-    fn add_media_download_rejects_unpersisted_subtitle_overrides() {
+    fn add_media_download_persists_subtitle_overrides() {
+        use fetchx_storage::DownloadRepository as _;
+
         let (config, dir) = make_config();
         let svc = DownloadService::new(config, None).expect("service creation failed");
+        svc.pause_queue_dispatch().expect("pause queue");
 
-        assert!(matches!(
-            svc.add_media_download_with_subtitles(
+        let id = svc
+            .add_media_download_with_subtitles(
                 "https://www.youtube.com/watch?v=example".to_owned(),
                 "video.mp4".to_owned(),
                 dir.path().join("video.mp4").to_string_lossy().into_owned(),
@@ -2220,11 +2255,28 @@ mod tests {
                 None,
                 None,
                 true,
-                "en".to_owned(),
-            ),
-            Err(MobileApiError::Validation(message))
-                if message.contains("cannot be persisted")
-        ));
+                "en,fr".to_owned(),
+            )
+            .expect("subtitle options should be accepted");
+        let id = fetchx_models::DownloadId::parse(&id).expect("valid download ID");
+        let persisted_options = svc
+            .with_inner(|inner| {
+                let item = inner
+                    .runtime
+                    .block_on(inner.core.repository.get(id))
+                    .map_err(|error| MobileApiError::Storage(error.to_string()))?
+                    .ok_or_else(|| {
+                        MobileApiError::Runtime("queued download was not persisted".to_owned())
+                    })?;
+                Ok((
+                    item.source().download_subtitles(),
+                    item.source().subtitle_langs().map(str::to_owned),
+                ))
+            })
+            .expect("persisted download lookup should succeed");
+
+        assert_eq!(persisted_options.0, Some(true));
+        assert_eq!(persisted_options.1.as_deref(), Some("en,fr"));
         svc.shutdown();
     }
 
