@@ -1,5 +1,7 @@
 package dev.fetchx.browser
 
+import java.net.URI
+
 /**
  * Single source of truth for the set of external URI schemes that
  * [TabManager] intercepts and hands off to the platform instead of loading
@@ -22,4 +24,19 @@ internal fun isExternalScheme(uri: String): Boolean {
         lower.startsWith("market:") ||
         lower.startsWith("geo:") ||
         lower.startsWith("whatsapp:")
+}
+
+internal fun isGoogleAuthenticationUrl(uri: String): Boolean {
+    val host = try {
+        URI(uri).host?.lowercase()
+    } catch (_: Exception) {
+        null
+    } ?: return false
+
+    return host == "accounts.google.com" ||
+        host.endsWith(".accounts.google.com") ||
+        host == "accounts.youtube.com" ||
+        host.endsWith(".accounts.youtube.com") ||
+        host == "myaccount.google.com" ||
+        host.endsWith(".myaccount.google.com")
 }

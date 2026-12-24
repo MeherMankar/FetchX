@@ -14,6 +14,31 @@ import kotlin.test.assertTrue
  */
 class ExternalUriSchemesTest {
 
+    @Test
+    fun `Google account sign-in URL is recognized`() {
+        assertTrue(isGoogleAuthenticationUrl("https://accounts.google.com/signin/v2/identifier"))
+    }
+
+    @Test
+    fun `Google account subdomain is recognized`() {
+        assertTrue(isGoogleAuthenticationUrl("https://login.accounts.google.com/o/oauth2/auth"))
+    }
+
+    @Test
+    fun `YouTube account sign-in URL is recognized`() {
+        assertTrue(isGoogleAuthenticationUrl("https://accounts.youtube.com/accounts/SetSID"))
+    }
+
+    @Test
+    fun `Google search is not authentication URL`() {
+        assertFalse(isGoogleAuthenticationUrl("https://www.google.com/search?q=fetchx"))
+    }
+
+    @Test
+    fun `malformed URL is not authentication URL`() {
+        assertFalse(isGoogleAuthenticationUrl("not a url"))
+    }
+
     // ── Supported schemes (case-insensitive) ───────────────────────────────
 
     @Test

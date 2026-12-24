@@ -104,6 +104,14 @@ private fun applyDesktopSiteSettings(session: GeckoSession, enabled: Boolean) {
     }
 }
 
+private fun applyGoogleAuthenticationSettings(session: GeckoSession, uri: String) {
+    if (!isGoogleAuthenticationUrl(uri)) return
+    val settings = session.settings
+    settings.useTrackingProtection = false
+    settings.userAgentMode = GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+    settings.userAgentOverride = null
+}
+
 /**
  * Manages the set of browser GeckoSessions (one per tab).
  *
@@ -747,6 +755,15 @@ class TabManager(
                 request: GeckoSession.NavigationDelegate.LoadRequest,
             ): GeckoResult<AllowOrDeny>? {
                 val url = request.uri
+                if (isGoogleAuthenticationUrl(url)) {
+                    applyGoogleAuthenticationSettings(session, url)
+                } else {
+                    session.settings.useTrackingProtection = true
+                    applyDesktopSiteSettings(
+                        session,
+                        store.findTab(tabId)?.desktopSiteEnabled == true,
+                    )
+                }
                 if (url.lowercase().startsWith("magnet:")) {
                     Log.i(TAG, "Intercepting magnet URI")
                     val handler = onMagnetRequested
@@ -806,6 +823,15 @@ class TabManager(
                 if (restoredTabLocationGuard.shouldIgnore(tabId, url, hasUserGesture)) {
                     cfController.onLocationChange(url.orEmpty())
                     return
+                }
+                if (isGoogleAuthenticationUrl(url.orEmpty())) {
+                    applyGoogleAuthenticationSettings(session, url.orEmpty())
+                } else {
+                    session.settings.useTrackingProtection = true
+                    applyDesktopSiteSettings(
+                        session,
+                        store.findTab(tabId)?.desktopSiteEnabled == true,
+                    )
                 }
                 updateTabState(tabId) { it.copy(url = url ?: "", errorText = null) }
                 val nonBlankUrl = !url.isNullOrBlank() && url != "about:blank"
