@@ -149,21 +149,11 @@ struct HlsSegmentRuntime {
     primary_url: Url,
 }
 
-/// Outcome of parsing an `.m3u8` file.
-/// Parsed media playlist metadata including live-stream detection.
-struct MediaPlaylistInfo {
-    segments: Vec<HlsSegment>,
-    #[allow(dead_code)]
-    has_endlist: bool,
-    #[allow(dead_code)]
-    target_duration_secs: u64,
-}
-
 enum PlaylistKind {
     /// A master playlist pointing to variant streams.
     Master(Vec<VariantStream>),
     /// A media playlist with a concrete segment list.
-    Media(MediaPlaylistInfo),
+    Media(Vec<HlsSegment>),
 }
 
 /// A single variant stream from a master HLS playlist.
@@ -384,8 +374,7 @@ where
             merge_hls_headers(&mut extra_headers, stored_headers);
         }
 
-        let playlist_info = self.resolve_segments(url, control, &extra_headers).await?;
-        let segments = playlist_info.segments;
+        let segments = self.resolve_segments(url, control, &extra_headers).await?;
 
         if segments.is_empty() {
             return Err(DownloadEngineError::InvalidUrl);
@@ -471,7 +460,7 @@ where
         url: &Url,
         control: &mut ManagedDownloadControl,
         extra_headers: &[(String, String)],
-    ) -> Result<MediaPlaylistInfo, DownloadEngineError> {
+    ) -> Result<Vec<HlsSegment>, DownloadEngineError> {
         let mut current_url = url.clone();
         for _ in 0..5 {
             // Up to 5 redirects through master → variant chains.
@@ -483,7 +472,7 @@ where
                 .await?;
             let text = String::from_utf8(body).map_err(|_| DownloadEngineError::InvalidUrl)?;
             match parse_playlist(&text, &current_url)? {
-                PlaylistKind::Media(info) => return Ok(info),
+                PlaylistKind::Media(segments) => return Ok(segments),
                 PlaylistKind::Master(variants) => {
                     let best = variants
                         .into_iter()
@@ -1598,9 +1587,7 @@ fn parse_playlist(text: &str, base_url: &Url) -> Result<PlaylistKind, DownloadEn
         )));
     }
 
-    Ok(PlaylistKind::Media(parse_media_playlist_info(
-        &lines, base_url,
-    )?))
+    Ok(PlaylistKind::Media(parse_media_playlist(&lines, base_url)?))
 }
 
 fn parse_master_playlist(lines: &[&str], base_url: &Url) -> Vec<VariantStream> {
@@ -1673,24 +1660,6 @@ pub async fn discover_hls_variants(url: &str) -> Result<Vec<VariantStream>, Stri
         }
         Err(_) => Err("failed to parse M3U8 playlist".to_owned()),
     }
-}
-
-fn parse_media_playlist_info(
-    lines: &[&str],
-    base_url: &Url,
-) -> Result<MediaPlaylistInfo, DownloadEngineError> {
-    let has_endlist = lines.iter().any(|l| l.trim() == "#EXT-X-ENDLIST");
-    let target_duration_secs = lines
-        .iter()
-        .find_map(|l| l.trim().strip_prefix("#EXT-X-TARGETDURATION:"))
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(2);
-    let segments = parse_media_playlist(lines, base_url)?;
-    Ok(MediaPlaylistInfo {
-        segments,
-        has_endlist,
-        target_duration_secs,
-    })
 }
 
 fn parse_media_playlist(
@@ -2450,7 +2419,7 @@ mid.m3u8
     #[test]
     fn parses_three_segment_vod_media_playlist() {
         let segments = match parse_playlist(MEDIA_PLAYLIST, &base()).unwrap() {
-            PlaylistKind::Media(info) => info.segments,
+            PlaylistKind::Media(segments) => segments,
             PlaylistKind::Master(_) => panic!("expected media playlist"),
         };
         assert_eq!(segments.len(), 3);
@@ -2516,7 +2485,7 @@ next.m4s
 #EXT-X-ENDLIST
 "#;
         let segments = match parse_playlist(playlist, &base()).unwrap() {
-            PlaylistKind::Media(info) => info.segments,
+            PlaylistKind::Media(segments) => segments,
             PlaylistKind::Master(_) => panic!("expected media playlist"),
         };
         assert_eq!(segments.len(), 2);
@@ -2559,7 +2528,7 @@ seg0.ts
 #EXT-X-ENDLIST
 "#;
         let segments = match parse_playlist(playlist, &base()).unwrap() {
-            PlaylistKind::Media(info) => info.segments,
+            PlaylistKind::Media(segments) => segments,
             _ => panic!("expected media"),
         };
         let key = segments[0].key.as_ref().expect("key present");

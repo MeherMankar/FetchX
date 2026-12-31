@@ -190,7 +190,6 @@ struct ContentRange {
     total: Option<u64>,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 struct UnsatisfiedRange {
     total: u64,
@@ -3608,7 +3607,6 @@ fn parse_content_range(response: &Response) -> Result<ContentRange, DownloadEngi
     Ok(ContentRange { start, end, total })
 }
 
-#[allow(dead_code)]
 fn parse_unsatisfied_range(response: &Response) -> Result<UnsatisfiedRange, DownloadEngineError> {
     let value = response
         .headers()

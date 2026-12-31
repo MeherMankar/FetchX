@@ -104,12 +104,16 @@ private fun applyDesktopSiteSettings(session: GeckoSession, enabled: Boolean) {
     }
 }
 
-private fun applyGoogleAuthenticationSettings(session: GeckoSession, uri: String) {
-    if (!isGoogleAuthenticationUrl(uri)) return
+private fun applyPageSessionSettings(session: GeckoSession, uri: String, desktopSiteEnabled: Boolean) {
     val settings = session.settings
-    settings.useTrackingProtection = false
-    settings.userAgentMode = GeckoSessionSettings.USER_AGENT_MODE_MOBILE
-    settings.userAgentOverride = null
+    if (isGoogleAuthenticationUrl(uri)) {
+        settings.useTrackingProtection = false
+        settings.userAgentMode = GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        settings.userAgentOverride = null
+    } else {
+        settings.useTrackingProtection = true
+        applyDesktopSiteSettings(session, desktopSiteEnabled)
+    }
 }
 
 /**
@@ -755,15 +759,11 @@ class TabManager(
                 request: GeckoSession.NavigationDelegate.LoadRequest,
             ): GeckoResult<AllowOrDeny>? {
                 val url = request.uri
-                if (isGoogleAuthenticationUrl(url)) {
-                    applyGoogleAuthenticationSettings(session, url)
-                } else {
-                    session.settings.useTrackingProtection = true
-                    applyDesktopSiteSettings(
-                        session,
-                        store.findTab(tabId)?.desktopSiteEnabled == true,
-                    )
-                }
+                applyPageSessionSettings(
+                    session,
+                    url,
+                    store.findTab(tabId)?.desktopSiteEnabled == true,
+                )
                 if (url.lowercase().startsWith("magnet:")) {
                     Log.i(TAG, "Intercepting magnet URI")
                     val handler = onMagnetRequested
@@ -824,15 +824,11 @@ class TabManager(
                     cfController.onLocationChange(url.orEmpty())
                     return
                 }
-                if (isGoogleAuthenticationUrl(url.orEmpty())) {
-                    applyGoogleAuthenticationSettings(session, url.orEmpty())
-                } else {
-                    session.settings.useTrackingProtection = true
-                    applyDesktopSiteSettings(
-                        session,
-                        store.findTab(tabId)?.desktopSiteEnabled == true,
-                    )
-                }
+                applyPageSessionSettings(
+                    session,
+                    url.orEmpty(),
+                    store.findTab(tabId)?.desktopSiteEnabled == true,
+                )
                 updateTabState(tabId) { it.copy(url = url ?: "", errorText = null) }
                 val nonBlankUrl = !url.isNullOrBlank() && url != "about:blank"
                 if (nonBlankUrl) onVideoDetectionsCleared?.invoke()
