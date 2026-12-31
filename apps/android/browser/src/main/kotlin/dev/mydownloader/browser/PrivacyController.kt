@@ -41,12 +41,14 @@ internal fun restorePrivacySettings(stored: StoredPrivacySettings): PrivacySetti
     }
 
     val defaults = PrivacySettings()
-    val legacyFallback = stored.legacyAdBlockingEnabled
-        ?: stored.geckoTrackingProtectionEnabled
-        ?: defaults.geckoTrackingProtectionEnabled
+    val legacyFallback = stored.legacyAdBlockingEnabled ?: stored.geckoTrackingProtectionEnabled
     return PrivacySettings(
-        geckoTrackingProtectionEnabled = stored.geckoTrackingProtectionEnabled ?: legacyFallback,
-        uBlockOriginEnabled = stored.uBlockOriginEnabled ?: legacyFallback,
+        geckoTrackingProtectionEnabled = stored.geckoTrackingProtectionEnabled
+            ?: legacyFallback
+            ?: defaults.geckoTrackingProtectionEnabled,
+        uBlockOriginEnabled = stored.uBlockOriginEnabled
+            ?: legacyFallback
+            ?: defaults.uBlockOriginEnabled,
         fingerprintingProtectionEnabled = stored.fingerprintingProtectionEnabled
             ?: defaults.fingerprintingProtectionEnabled,
         cryptominingProtectionEnabled = stored.cryptominingProtectionEnabled

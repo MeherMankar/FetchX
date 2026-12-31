@@ -12,17 +12,7 @@ class PrivacyControllerTest {
     fun `privacy defaults avoid site compatibility and performance costs`() {
         val controller = PrivacyController()
 
-        assertEquals(
-            PrivacySettings(
-                geckoTrackingProtectionEnabled = true,
-                uBlockOriginEnabled = true,
-                fingerprintingProtectionEnabled = false,
-                cryptominingProtectionEnabled = true,
-                thirdPartyCookieIsolationEnabled = false,
-                httpsOnlyEnabled = false,
-            ),
-            controller.settings.value,
-        )
+        assertEquals(PrivacySettings(), controller.settings.value)
     }
 
     @Test
@@ -33,7 +23,7 @@ class PrivacyControllerTest {
             ),
         )
 
-        assertEquals(PrivacySettings(), restored)
+        assertEquals(PrivacySettings(geckoTrackingProtectionEnabled = true), restored)
     }
 
     @Test
@@ -52,7 +42,9 @@ class PrivacyControllerTest {
 
     @Test
     fun `setting changes publish immutable state and notify only when changed`() {
-        val controller = PrivacyController()
+        val controller = PrivacyController(
+            PrivacySettings(geckoTrackingProtectionEnabled = true),
+        )
         var changes = 0
         controller.onSettingsChanged = { changes += 1 }
 
@@ -81,7 +73,7 @@ class PrivacyControllerTest {
     fun `native configuration composes tracker and privacy categories`() {
         val configuration = geckoPrivacyConfiguration(
             trackerBlockingEnabled = true,
-            settings = PrivacySettings(),
+            settings = PrivacySettings(geckoTrackingProtectionEnabled = true),
         )
 
         assertEquals(

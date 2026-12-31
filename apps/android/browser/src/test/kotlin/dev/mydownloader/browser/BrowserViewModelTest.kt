@@ -207,6 +207,7 @@ class BrowserViewModelTest {
     @Test fun `uBlock and GeckoView preferences can be toggled independently`() {
         val vm = BrowserViewModel()
 
+        vm.setGeckoTrackingProtectionEnabled(true)
         vm.setUBlockOriginEnabled(false)
         assertFalse(vm.uiState.value.privacySettings.uBlockOriginEnabled)
         assertTrue(vm.uiState.value.privacySettings.geckoTrackingProtectionEnabled)
