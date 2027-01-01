@@ -557,7 +557,7 @@ fun BrowserScreen(
                                         url.takeUnless { it == "about:blank" }.orEmpty(),
                                     )
                                 },
-                                shape = BrowserTheme.shapes.extraLarge,
+                                shape = BrowserTheme.shapes.medium,
                                 color = BrowserTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(
                                     1.dp,
@@ -2346,21 +2346,13 @@ private fun BrowserMenuSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = BrowserTheme.shapes.small,
-                        color = browserAccentColor,
-                        modifier = Modifier.size(24.dp),
-                    ) {}
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "FetchX",
-                        style = BrowserTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = BrowserTheme.colorScheme.onSurface,
-                    )
-                }
+                Text(
+                    "FetchX",
+                    style = BrowserTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = BrowserTheme.colorScheme.onSurface,
+                )
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier.size(48.dp),
@@ -3736,14 +3728,14 @@ internal fun TabGridSheet(
                                                     .background(
                                                         BrowserTheme.colorScheme.surfaceContainerHigh
                                                     )
-                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.Language,
                                                     contentDescription = null,
                                                     tint = secondaryTextColor,
-                                                    modifier = Modifier.size(15.dp),
+                                                    modifier = Modifier.size(16.dp),
                                                 )
 
                                                 Text(
@@ -3764,64 +3756,44 @@ internal fun TabGridSheet(
                                                         Icons.Default.Close,
                                                         contentDescription = "Close ${tab.title?.takeIf(String::isNotBlank) ?: tabHost} tab",
                                                         tint = secondaryTextColor,
-                                                        modifier = Modifier.size(14.dp),
+                                                        modifier = Modifier.size(16.dp),
                                                     )
                                                 }
                                             }
 
-                                            // Keep the card compact and metadata-only until real tab thumbnails exist.
-                                            Box(
+                                            Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(140.dp)
+                                                    .height(88.dp)
                                                     .background(previewSurfaceColor)
-                                                    .padding(horizontal = 12.dp),
+                                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(
+                                                    4.dp,
+                                                    Alignment.CenterVertically,
+                                                ),
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                ) {
-                                                    Surface(
-                                                        shape = CircleShape,
-                                                        color = BrowserTheme.colorScheme.surfaceContainerHigh,
-                                                        modifier = Modifier.size(48.dp),
-                                                    ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Icon(
-                                                                Icons.Default.Language,
-                                                                contentDescription = null,
-                                                                tint = secondaryTextColor,
-                                                                modifier = Modifier.size(18.dp),
-                                                            )
-                                                        }
-                                                    }
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = tabHost,
-                                                            style = BrowserTheme.typography.bodyMedium,
-                                                            color = primaryTextColor,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                        Text(
-                                                            text = tab.url,
-                                                            style = BrowserTheme.typography.labelSmall,
-                                                            color = secondaryTextColor,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                        if (tab.isLoading) {
-                                                            LinearProgressIndicator(
-                                                                progress = { (tab.progress / 100f).coerceIn(0f, 1f) },
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .padding(top = 5.dp)
-                                                                    .height(2.dp),
-                                                                color = browserAccentColor,
-                                                            )
-                                                        }
-                                                    }
+                                                Text(
+                                                    text = tabHost,
+                                                    style = BrowserTheme.typography.bodyMedium,
+                                                    color = primaryTextColor,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = tab.url,
+                                                    style = BrowserTheme.typography.labelSmall,
+                                                    color = secondaryTextColor,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (tab.isLoading) {
+                                                    LinearProgressIndicator(
+                                                        progress = { (tab.progress / 100f).coerceIn(0f, 1f) },
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(2.dp),
+                                                        color = browserAccentColor,
+                                                    )
                                                 }
                                             }
 

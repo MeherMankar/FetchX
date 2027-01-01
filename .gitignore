@@ -34,3 +34,5 @@ apps/android/*.log
 apps/browser/extension/*.zip
 /plugins/*/
 .tmp
+.log
+apps/android/browser/*.log
