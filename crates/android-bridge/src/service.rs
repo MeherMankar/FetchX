@@ -296,22 +296,16 @@ impl DownloadService {
             .map_err(|e| MobileApiError::Runtime(format!("failed to build Tokio runtime: {e}")))?;
 
         let runtime_dir = PathBuf::from(&config.runtime_dir);
-        let ffmpeg_config = match (
-            config.ffmpeg_executable_path.as_deref(),
-            config.ffprobe_executable_path.as_deref(),
-            config.ffmpeg_library_directory.as_deref(),
-        ) {
-            (Some(ffmpeg), ffprobe, Some(library_directory)) => {
-                let mut ffmpeg_config = FfmpegConfig::new()
-                    .with_ffmpeg_executable(ffmpeg)
-                    .with_library_directory(library_directory);
-                if let Some(ffprobe) = ffprobe {
-                    ffmpeg_config = ffmpeg_config.with_ffprobe_executable(ffprobe);
-                }
-                ffmpeg_config
-            }
-            _ => FfmpegConfig::new(),
-        };
+        let mut ffmpeg_config = FfmpegConfig::new();
+        if let Some(ffmpeg) = config.ffmpeg_executable_path.as_deref() {
+            ffmpeg_config = ffmpeg_config.with_ffmpeg_executable(ffmpeg);
+        }
+        if let Some(ffprobe) = config.ffprobe_executable_path.as_deref() {
+            ffmpeg_config = ffmpeg_config.with_ffprobe_executable(ffprobe);
+        }
+        if let Some(library_directory) = config.ffmpeg_library_directory.as_deref() {
+            ffmpeg_config = ffmpeg_config.with_library_directory(library_directory);
+        }
         let core_config = CoreServicesConfig {
             database_path: PathBuf::from(&config.database_path),
             downloads_dir: PathBuf::from(&config.downloads_dir),

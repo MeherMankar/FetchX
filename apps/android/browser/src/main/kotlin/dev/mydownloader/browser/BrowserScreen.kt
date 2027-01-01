@@ -1201,6 +1201,9 @@ fun BrowserScreen(
     }
 
     uiState.pendingMediaVideo?.let { video ->
+        val detectedStreamLabel = VideoInterceptor.extractQuality(video.url)
+            ?: VideoInterceptor.extractQuality(video.suggestedFilename)
+            ?: video.suggestedFilename
         val formatPickerButtonColors = ButtonDefaults.textButtonColors(
             contentColor = BrowserTheme.colorScheme.onSurface,
         )
@@ -1241,11 +1244,22 @@ fun BrowserScreen(
 
                         if (uiState.mediaFormats.isEmpty()) {
                             TextButton(
-                                onClick = { viewModel.downloadDetectedVideo(video) },
+                                onClick = {
+                                    viewModel.downloadDetectedVideo(
+                                        video = video,
+                                        formatLabel = detectedStreamLabel,
+                                    )
+                                },
                                 enabled = !uiState.isQueueingMedia,
                                 colors = formatPickerButtonColors,
                             ) {
-                                Text(if (uiState.isQueueingMedia) "Adding download…" else "Download automatically")
+                                Text(
+                                    if (uiState.isQueueingMedia) {
+                                        "Adding download…"
+                                    } else {
+                                        "Download detected stream ($detectedStreamLabel)"
+                                    },
+                                )
                             }
                         }
                     }
@@ -1262,20 +1276,6 @@ fun BrowserScreen(
                             item {
                                 uiState.mediaQueueError?.let { error ->
                                     Text(error, color = BrowserTheme.colorScheme.error)
-                                }
-                                TextButton(
-                                    onClick = { viewModel.downloadDetectedVideo(video) },
-                                    enabled = !uiState.isQueueingMedia,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = formatPickerButtonColors,
-                                ) {
-                                    Text(
-                                        if (uiState.isQueueingMedia) {
-                                            "Adding download…"
-                                        } else {
-                                            "Automatic best quality"
-                                        },
-                                    )
                                 }
                                 Text(
                                     "Extract audio",
@@ -1349,10 +1349,29 @@ fun BrowserScreen(
                             } else if (uiState.mediaFormats.isEmpty()) {
                                 item {
                                     Text(
-                                        "No selectable formats were found. Automatic quality selection is still available.",
+                                        "No selectable formats were found. You can still download the detected stream.",
                                         style = BrowserTheme.typography.bodySmall,
                                         modifier = Modifier.padding(top = 8.dp),
                                     )
+                                    TextButton(
+                                        onClick = {
+                                            viewModel.downloadDetectedVideo(
+                                                video = video,
+                                                formatLabel = detectedStreamLabel,
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        enabled = !uiState.isQueueingMedia,
+                                        colors = formatPickerButtonColors,
+                                    ) {
+                                        Text(
+                                            if (uiState.isQueueingMedia) {
+                                                "Adding download…"
+                                            } else {
+                                                "Download detected stream ($detectedStreamLabel)"
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }

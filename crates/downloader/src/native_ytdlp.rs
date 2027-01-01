@@ -756,12 +756,11 @@ fn selectors_for_request(
     if audio_format == Some(YtDlpAudioFormat::M4a) {
         return vec![Some("bestaudio[ext=m4a]/best[ext=m4a]".into())];
     }
-    let Some(requested) = requested else {
-        return vec![None];
+    let requested = match requested {
+        None => AUTO_FORMAT_SELECTOR,
+        Some(requested) if requested == AUTO_FORMAT_SELECTOR => AUTO_FORMAT_SELECTOR,
+        Some(requested) => requested,
     };
-    if requested == AUTO_FORMAT_SELECTOR {
-        return vec![None];
-    }
     split_selectors(requested)
         .into_iter()
         .map(|selector| Some(selector.to_owned()))
@@ -989,6 +988,20 @@ mod tests {
         assert_eq!(
             selectors_for_request(Some("137,bestaudio"), None),
             [Some("137".to_owned()), Some("bestaudio".to_owned())]
+        );
+    }
+
+    #[test]
+    fn automatic_selection_uses_best_video_and_audio_selectors() {
+        let expected = [
+            Some("bestvideo[ext=mp4][vcodec^=avc1]/bestvideo[ext=webm]".to_owned()),
+            Some("bestaudio[ext=m4a][acodec^=mp4a]/bestaudio[ext=webm]".to_owned()),
+        ];
+
+        assert_eq!(selectors_for_request(None, None), expected);
+        assert_eq!(
+            selectors_for_request(Some(AUTO_FORMAT_SELECTOR), None),
+            expected
         );
     }
 
