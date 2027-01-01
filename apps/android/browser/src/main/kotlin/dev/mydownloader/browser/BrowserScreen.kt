@@ -159,7 +159,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
-import java.util.Date
 
 internal fun browserLoadingActionLabel(isLoading: Boolean): String =
     if (isLoading) "Stop" else "Reload"
@@ -641,43 +640,6 @@ fun BrowserScreen(
                                 }
                             }
 
-                            // Quick Bookmark star button
-                            val isBookmarked = uiState.isCurrentPageBookmarked
-                            val canBookmark = activeTab?.let { tab ->
-                                (tab.url.startsWith("http://") || tab.url.startsWith("https://")) && !tab.isLoading
-                            } == true
-                            IconButton(
-                                onClick = { viewModel.toggleBookmark() },
-                                enabled = canBookmark,
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(
-                                    if (isBookmarked) Icons.Default.Star else Icons.Default.StarOutline,
-                                    contentDescription = if (isBookmarked) "Bookmarked" else "Bookmark",
-                                    tint = if (isBookmarked) browserAccentColor
-                                           else BrowserTheme.colorScheme.onSurfaceVariant.copy(alpha = if (canBookmark) 1f else 0.4f),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-
-                            // Desktop mode toggle button
-                            val isDesktopSite = activeTab?.desktopSiteEnabled == true
-                            val canToggleDesktop = activeTab?.let { tab ->
-                                tab.url.startsWith("http://") || tab.url.startsWith("https://")
-                            } == true
-                            IconButton(
-                                onClick = { viewModel.toggleDesktopSite() },
-                                enabled = canToggleDesktop,
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.DesktopWindows,
-                                    contentDescription = if (isDesktopSite) "Desktop site on" else "Desktop site off",
-                                    tint = if (isDesktopSite) browserAccentColor
-                                           else BrowserTheme.colorScheme.onSurfaceVariant.copy(alpha = if (canToggleDesktop) 1f else 0.4f),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
                         }
                     }
                 }
@@ -1754,18 +1716,6 @@ internal fun EssentialsPage(
     onOpenDownloads: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    var currentTime by remember { mutableStateOf(Date()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val now = Date()
-            currentTime = now
-            delay(60_000L - (now.time % 60_000L))
-        }
-    }
-    val timeLabel = android.text.format.DateFormat.getTimeFormat(context).format(currentTime)
-    val dateLabel = android.text.format.DateFormat.getLongDateFormat(context).format(currentTime)
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1812,26 +1762,9 @@ internal fun EssentialsPage(
                 }
             }
 
-            Text(
-                text = timeLabel,
-                style = BrowserTheme.typography.displaySmall,
-                fontWeight = FontWeight.Normal,
-                color = BrowserTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(top = 28.dp),
-            )
-            Text(
-                text = dateLabel,
-                style = BrowserTheme.typography.bodySmall,
-                color = BrowserTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(top = 4.dp, bottom = 20.dp),
-            )
             Surface(
                 onClick = onSearch,
-                shape = BrowserTheme.shapes.extraLarge,
+                shape = BrowserTheme.shapes.small,
                 color = BrowserTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(
                     1.dp,
@@ -1942,13 +1875,6 @@ internal fun EssentialsPage(
                     color = BrowserTheme.colorScheme.onBackground,
                     modifier = Modifier.weight(1f),
                 )
-                if (recentEntries.isNotEmpty()) {
-                    Text(
-                        text = "Most visited",
-                        style = BrowserTheme.typography.labelMedium,
-                        color = BrowserTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
             Spacer(Modifier.height(12.dp))
             if (recentEntries.isEmpty()) {
@@ -1976,23 +1902,12 @@ internal fun EssentialsPage(
                             modifier = Modifier.width(64.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            val siteColor = try {
-                                Color(android.graphics.Color.parseColor(entry.colorHex))
-                            } catch (_: IllegalArgumentException) {
-                                BrowserTheme.colorScheme.primary
-                            }
-                            val siteTextColor =
-                                if (android.graphics.Color.luminance(siteColor.toArgb()) > 0.45f) {
-                                    Color(0xFF171717)
-                                } else {
-                                    Color.White
-                                }
                             Surface(
                                 onClick = { onNavigateRecent(entry.url) },
-                                shape = CircleShape,
-                                color = siteColor,
+                                shape = BrowserTheme.shapes.medium,
+                                color = BrowserTheme.colorScheme.surfaceContainerHigh,
                                 modifier = Modifier
-                                    .size(52.dp)
+                                    .size(48.dp)
                                     .semantics {
                                         contentDescription = "Open ${entry.title}"
                                         role = Role.Button
@@ -2003,7 +1918,7 @@ internal fun EssentialsPage(
                                         text = entry.initial.take(1).uppercase(),
                                         style = BrowserTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Medium,
-                                        color = siteTextColor,
+                                        color = BrowserTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
@@ -3447,7 +3362,7 @@ internal fun TabGridSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 16.dp),
                 ) {
                     // ── Modern Browser Tab Switcher App Bar ─────────────────────
                     Row(
@@ -3596,7 +3511,7 @@ internal fun TabGridSheet(
                                     .testTag("tab-space-filter-all")
                                     .heightIn(min = 48.dp)
                                     .semantics { selected = isAllSelected },
-                                shape = CircleShape,
+                                shape = BrowserTheme.shapes.small,
                                 color = if (isAllSelected) {
                                     BrowserTheme.colorScheme.surfaceContainerHigh
                                 } else {
@@ -3630,7 +3545,7 @@ internal fun TabGridSheet(
                                         .testTag("tab-space-filter-${profile.id}")
                                         .heightIn(min = 48.dp)
                                         .semantics { selected = isSelected },
-                                    shape = CircleShape,
+                                    shape = BrowserTheme.shapes.small,
                                     color = if (isSelected) {
                                         BrowserTheme.colorScheme.surfaceContainerHigh
                                     } else {

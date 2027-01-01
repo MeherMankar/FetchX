@@ -31,7 +31,6 @@ class EssentialsPageInstrumentedTest {
                             title = "Example",
                             url = "https://example.com",
                             initial = "E",
-                            colorHex = "#4285F4",
                         ),
                     ),
                     ongoingDownloadCount = 2,

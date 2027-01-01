@@ -13,7 +13,6 @@ data class Essential(
     val title: String,
     val url: String,
     val initial: String,
-    val colorHex: String,
 )
 
 /** Builds new-tab shortcuts from successful browser history. */
@@ -22,9 +21,6 @@ class EssentialsStore {
     companion object {
         const val MAX_ITEMS = 12
 
-        private val colors = listOf(
-            "#4285F4", "#7C6AF2", "#3AAE7A", "#A65F6D", "#A34F54", "#1DA1F2",
-        )
     }
 
     fun mostVisited(history: List<HistoryEntry>): List<Essential> {
@@ -59,7 +55,6 @@ class EssentialsStore {
                     title = displayTitle,
                     url = url,
                     initial = displayTitle.first().uppercase(),
-                    colorHex = colors[(displayHost.hashCode() and Int.MAX_VALUE) % colors.size],
                 )
             }
     }
