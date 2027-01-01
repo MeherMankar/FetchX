@@ -484,7 +484,7 @@ async fn test_ytdlp_extractor_with_mock_runner() {
     assert_eq!(result.title, "Test Video");
     assert_eq!(result.formats.len(), 1);
     assert_eq!(result.formats[0].id, "137");
-    assert_eq!(result.formats[0].engine_kind(), EngineKind::DirectHttp);
+    assert_eq!(result.formats[0].engine_kind(), EngineKind::YtDlp);
 }
 
 #[tokio::test]

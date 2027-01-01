@@ -4,8 +4,8 @@ use fetchx_models::EngineKind;
 
 use crate::models::{MediaFormat, MediaProtocol};
 
-/// Maps a [`MediaFormat`]'s protocol and URL to the [`EngineKind`] that should
-/// download it.
+/// Maps a [`MediaFormat`]'s protocol, URL, and codecs to the [`EngineKind`]
+/// that should download it.
 ///
 /// The `format_id` is inspected to detect the `+bestaudio` merge pattern, which
 /// requires yt-dlp's mux/merge step even if the protocol would otherwise allow
@@ -16,6 +16,10 @@ pub fn format_to_engine_kind(format: &MediaFormat) -> EngineKind {
     // Any format whose id contains '+' requires ffmpeg muxing — must go through
     // YtDlp regardless of protocol.
     if format.id.contains('+') {
+        return EngineKind::YtDlp;
+    }
+    // A video-only stream needs yt-dlp to select and merge its audio stream.
+    if format.video_codec.is_some() && format.audio_codec.is_none() {
         return EngineKind::YtDlp;
     }
     // Empty URL means the direct stream URL is unknown at extraction time.

@@ -73,6 +73,39 @@ fn media_formats_to_dto(info: fetchx_media_extractor::MediaInfo) -> Vec<YtDlpFor
         .collect()
 }
 
+fn selected_media_download_target(
+    page_url: &str,
+    selected_format_id: &str,
+    format: Option<&fetchx_media_extractor::MediaFormat>,
+    force_ytdlp: bool,
+) -> (String, EngineKind, Option<String>) {
+    let Some(format) = format else {
+        return (
+            page_url.to_owned(),
+            EngineKind::YtDlp,
+            Some(selected_format_id.to_owned()),
+        );
+    };
+    let engine = format.engine_kind();
+    let needs_ytdlp =
+        force_ytdlp || engine == EngineKind::YtDlp || !format.required_headers.is_empty();
+
+    if needs_ytdlp {
+        let format_id = if !format.id.contains('+')
+            && !format.id.contains('/')
+            && format.video_codec.is_some()
+            && format.audio_codec.is_none()
+        {
+            format!("{}+bestaudio/{}", format.id, format.id)
+        } else {
+            format.id.clone()
+        };
+        (page_url.to_owned(), EngineKind::YtDlp, Some(format_id))
+    } else {
+        (format.url.clone(), engine, None)
+    }
+}
+
 fn batch_error_code(error: &BatchDownloadError) -> BatchDownloadErrorCodeDto {
     match error {
         BatchDownloadError::DuplicateUrl => BatchDownloadErrorCodeDto::DuplicateUrl,
@@ -871,16 +904,61 @@ impl DownloadService {
             .map(YtDlpAudioFormat::try_from)
             .transpose()
             .map_err(|error| MobileApiError::Validation(error.to_string()))?;
-        let engine = if audio_format.is_some() || format_id.is_some() {
-            EngineKind::YtDlp
-        } else {
-            EngineKind::from_source_url(&url)
-        };
         if audio_format.is_some() && format_id.is_some() {
             return Err(MobileApiError::Validation(
                 "audio extraction cannot be combined with a selected video format".to_owned(),
             ));
         }
+        let (url, engine, format_id) = if let Some(selected_format_id) = format_id.as_deref() {
+            let page_url = url.clone();
+            self.with_inner(|inner| {
+                let info = match inner.runtime.block_on(
+                    inner.core.extract_media(
+                        &page_url,
+                        fetchx_media_extractor::ExtractOptions::default(),
+                    ),
+                ) {
+                    Ok(info) => info,
+                    Err(_) => {
+                        warn!("selected media format could not be resolved natively; using yt-dlp");
+                        return Ok(selected_media_download_target(
+                            &page_url,
+                            selected_format_id,
+                            None,
+                            false,
+                        ));
+                    }
+                };
+                let Some(format) = info
+                    .formats
+                    .iter()
+                    .find(|format| format.id == selected_format_id)
+                else {
+                    warn!(
+                        "selected media format was not returned by native extraction; using yt-dlp"
+                    );
+                    return Ok(selected_media_download_target(
+                        &page_url,
+                        selected_format_id,
+                        None,
+                        false,
+                    ));
+                };
+                Ok(selected_media_download_target(
+                    &page_url,
+                    selected_format_id,
+                    Some(format),
+                    subtitle_options.is_some(),
+                ))
+            })?
+        } else {
+            let engine = if audio_format.is_some() {
+                EngineKind::YtDlp
+            } else {
+                EngineKind::from_source_url(&url)
+            };
+            (url, engine, format_id)
+        };
         self.add_download_for_engine(
             url,
             filename,
@@ -2024,6 +2102,154 @@ mod tests {
         assert_eq!(formats[0].title.as_deref(), Some(title));
         assert_eq!(formats[0].format_id, "137");
         assert_eq!(formats[0].extension.as_deref(), Some("mp4"));
+    }
+
+    fn test_media_format(
+        id: &str,
+        protocol: fetchx_media_extractor::MediaProtocol,
+        url: &str,
+        video_codec: Option<&str>,
+        audio_codec: Option<&str>,
+        required_headers: Vec<(String, String)>,
+    ) -> fetchx_media_extractor::MediaFormat {
+        fetchx_media_extractor::MediaFormat {
+            id: id.to_owned(),
+            ext: "mp4".to_owned(),
+            protocol,
+            url: url.to_owned(),
+            label: "1080p".to_owned(),
+            video_codec: video_codec.map(str::to_owned),
+            audio_codec: audio_codec.map(str::to_owned),
+            width: Some(1920),
+            height: Some(1080),
+            fps: None,
+            bitrate: None,
+            filesize: None,
+            required_headers,
+        }
+    }
+
+    #[test]
+    fn selected_media_format_uses_native_engine_when_safe() {
+        use fetchx_media_extractor::MediaProtocol;
+
+        let direct = test_media_format(
+            "muxed",
+            MediaProtocol::Http,
+            "https://cdn.example.test/video.mp4",
+            Some("avc1"),
+            Some("aac"),
+            Vec::new(),
+        );
+        assert_eq!(
+            super::selected_media_download_target(
+                "https://example.test/watch",
+                "muxed",
+                Some(&direct),
+                false
+            ),
+            (
+                "https://cdn.example.test/video.mp4".to_owned(),
+                EngineKind::DirectHttp,
+                None
+            )
+        );
+        assert_eq!(
+            super::selected_media_download_target(
+                "https://example.test/watch",
+                "muxed",
+                Some(&direct),
+                true
+            ),
+            (
+                "https://example.test/watch".to_owned(),
+                EngineKind::YtDlp,
+                Some("muxed".to_owned())
+            )
+        );
+
+        let hls = test_media_format(
+            "hls",
+            MediaProtocol::Hls,
+            "https://cdn.example.test/playlist.m3u8",
+            Some("avc1"),
+            Some("aac"),
+            Vec::new(),
+        );
+        assert_eq!(
+            super::selected_media_download_target(
+                "https://example.test/watch",
+                "hls",
+                Some(&hls),
+                false
+            ),
+            (
+                "https://cdn.example.test/playlist.m3u8".to_owned(),
+                EngineKind::Hls,
+                None
+            )
+        );
+
+        let header_dependent = test_media_format(
+            "muxed",
+            MediaProtocol::Http,
+            "https://cdn.example.test/video.mp4",
+            Some("avc1"),
+            Some("aac"),
+            vec![("Referer".to_owned(), "https://example.test".to_owned())],
+        );
+        assert_eq!(
+            super::selected_media_download_target(
+                "https://example.test/watch",
+                "muxed",
+                Some(&header_dependent),
+                false
+            ),
+            (
+                "https://example.test/watch".to_owned(),
+                EngineKind::YtDlp,
+                Some("muxed".to_owned())
+            )
+        );
+        assert_eq!(
+            super::selected_media_download_target(
+                "https://example.test/watch",
+                "opaque-selected-id",
+                None,
+                false
+            ),
+            (
+                "https://example.test/watch".to_owned(),
+                EngineKind::YtDlp,
+                Some("opaque-selected-id".to_owned())
+            )
+        );
+    }
+
+    #[test]
+    fn selected_video_only_format_requests_audio_merge() {
+        let format = test_media_format(
+            "137",
+            fetchx_media_extractor::MediaProtocol::Http,
+            "https://cdn.example.test/video.mp4",
+            Some("avc1"),
+            None,
+            Vec::new(),
+        );
+
+        assert_eq!(
+            super::selected_media_download_target(
+                "https://example.test/watch",
+                "137",
+                Some(&format),
+                false
+            ),
+            (
+                "https://example.test/watch".to_owned(),
+                EngineKind::YtDlp,
+                Some("137+bestaudio/137".to_owned())
+            )
+        );
     }
 
     #[test]
