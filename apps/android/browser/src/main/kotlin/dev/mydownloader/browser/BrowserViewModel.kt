@@ -899,6 +899,7 @@ class BrowserViewModel internal constructor(
             ?.takeIf { it.startsWith("http") }
         val route = resolveMediaDownloadRoute(
             videoUrl = video.url,
+            mimeType = video.mimeType,
             pageUrl = pageUrl,
             formatId = formatId,
             hasDiscoveredFormats = _uiState.value.mediaFormats.isNotEmpty(),
@@ -1812,7 +1813,8 @@ class BrowserViewModel internal constructor(
 
     companion object {
         /** Returns true for URLs that are direct media files, downloadable without yt-dlp. */
-        fun isDirectMediaUrl(url: String): Boolean {
+        fun isDirectMediaUrl(url: String, mimeType: String? = null): Boolean {
+            if (VideoInterceptor.isVideoMimeType(mimeType)) return true
             val path = try {
                 java.net.URI(url).rawPath.orEmpty()
             } catch (_: Exception) {
@@ -1837,16 +1839,20 @@ class BrowserViewModel internal constructor(
 
         internal fun resolveMediaDownloadRoute(
             videoUrl: String,
+            mimeType: String? = null,
             pageUrl: String?,
             formatId: String?,
             hasDiscoveredFormats: Boolean,
             audioFormat: String? = null,
         ): MediaDownloadRoute {
-            val isDirectMedia = audioFormat == null && formatId == null && isDirectMediaUrl(videoUrl)
+            val isDirectMedia = audioFormat == null &&
+                formatId == null &&
+                !hasDiscoveredFormats &&
+                isDirectMediaUrl(videoUrl, mimeType)
             val url = when {
                 audioFormat != null && pageUrl != null -> pageUrl
-                isDirectMedia -> videoUrl
                 pageUrl != null && (formatId != null || hasDiscoveredFormats) -> pageUrl
+                isDirectMedia -> videoUrl
                 else -> videoUrl.takeIf { it.isNotBlank() } ?: pageUrl.orEmpty()
             }
             return MediaDownloadRoute(url, isDirectMedia)

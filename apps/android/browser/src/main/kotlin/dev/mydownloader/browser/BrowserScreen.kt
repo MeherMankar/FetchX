@@ -1145,7 +1145,6 @@ fun BrowserScreen(
                 exit = slideOutVertically(targetOffsetY = { it }),
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
-                var showPicker by remember { mutableStateOf(false) }
                 val count = uiState.detectedVideos.size
                 val detectedQualities = uiState.detectedVideos
                     .mapNotNull { VideoInterceptor.extractQuality(it.url) ?: VideoInterceptor.extractQuality(it.suggestedFilename) }
@@ -1161,7 +1160,9 @@ fun BrowserScreen(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .clickable { showPicker = true }
+                            .clickable {
+                                uiState.detectedVideos.firstOrNull()?.let(viewModel::requestMediaFormats)
+                            }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
                         Icon(
@@ -1192,119 +1193,6 @@ fun BrowserScreen(
                                 modifier = Modifier.size(16.dp),
                                 tint = BrowserTheme.colorScheme.onSecondaryContainer,
                             )
-                        }
-                    }
-                }
-
-                // ── Video picker bottom sheet ──────────────────────────────────
-                if (showPicker) {
-                    ModalBottomSheet(onDismissRequest = { showPicker = false }) {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 400.dp),
-                            contentPadding = PaddingValues(bottom = 32.dp),
-                        ) {
-                            item {
-                                Text(
-                                    "Choose video source",
-                                    style = BrowserTheme.typography.titleMedium,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                )
-                                HorizontalDivider()
-                            }
-                            items(uiState.detectedVideos) { video ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            showPicker = false
-                                            if (isDirectMediaUrl(video.url)) {
-                                                viewModel.downloadDetectedVideo(video)
-                                            } else {
-                                                viewModel.requestMediaFormats(video)
-                                            }
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.OndemandVideo,
-                                        contentDescription = null,
-                                        tint = BrowserTheme.colorScheme.primary,
-                                        modifier = Modifier.size(24.dp),
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            VideoInterceptor.extractQuality(video.url)
-                                                ?: VideoInterceptor.extractQuality(video.suggestedFilename)
-                                                ?: video.suggestedFilename,
-                                            style = BrowserTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            video.mimeType?.substringBefore(";") ?: video.url.let {
-                                                val path = it.substringBefore("?").substringBefore("#").trimEnd('/')
-                                                val ext = path.substringAfterLast(".", "")
-                                                if (ext.isNotEmpty()) ext.uppercase() else "Video"
-                                            },
-                                            style = BrowserTheme.typography.labelSmall,
-                                            color = BrowserTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Text(
-                                            video.url.substringBefore("?").take(60),
-                                            style = BrowserTheme.typography.labelSmall,
-                                            color = BrowserTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(4.dp))
-                                    IconButton(
-                                        onClick = {
-                                            if (isHttpOrHttpsPageUrl(video.url)) {
-                                                showPicker = false
-                                                viewModel.navigate(video.url)
-                                            } else {
-                                                Toast.makeText(
-                                                    context,
-                                                    "This video URL cannot be opened in FetchX",
-                                                    Toast.LENGTH_LONG,
-                                                ).show()
-                                            }
-                                        },
-                                        modifier = Modifier.size(48.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Default.PlayArrow,
-                                            contentDescription = "Play",
-                                            tint = BrowserTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            showPicker = false
-                                            if (isDirectMediaUrl(video.url)) {
-                                                viewModel.downloadDetectedVideo(video)
-                                            } else {
-                                                viewModel.requestMediaFormats(video)
-                                            }
-                                        },
-                                        modifier = Modifier.size(48.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Download,
-                                            contentDescription = "Download",
-                                            tint = BrowserTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                }
-                                HorizontalDivider(modifier = Modifier.padding(start = 52.dp))
-                            }
                         }
                     }
                 }
@@ -1439,15 +1327,16 @@ fun BrowserScreen(
                             if (otherStreams.isNotEmpty()) {
                                 item {
                                     Text(
-                                        "Other detected streams:",
+                                        "Switch detected stream:",
                                         style = BrowserTheme.typography.labelMedium,
                                         modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                                     )
                                 }
                                 items(otherStreams) { stream ->
                                     TextButton(
-                                        onClick = { viewModel.downloadDetectedVideo(stream) },
+                                        onClick = { viewModel.requestMediaFormats(stream) },
                                         modifier = Modifier.fillMaxWidth(),
+                                        enabled = !uiState.isQueueingMedia,
                                         colors = formatPickerButtonColors,
                                     ) {
                                         Text(
@@ -4955,11 +4844,6 @@ private fun PrivacySwitchRow(
         )
     }
 }
-
-/** Returns true for URLs that point directly to a media file and can be
- * downloaded without yt-dlp format extraction.
- */
-private fun isDirectMediaUrl(url: String): Boolean = BrowserViewModel.isDirectMediaUrl(url)
 
 @Composable
 private fun VideoDownloadBanner(

@@ -102,6 +102,34 @@ class MediaFilenameTest {
     }
 
     @Test
+    fun `format discovery uses page URL instead of limiting automatic selection to detected stream`() {
+        val route = BrowserViewModel.resolveMediaDownloadRoute(
+            videoUrl = "https://cdn.example.test/stream?quality=720",
+            mimeType = "video/mp4",
+            pageUrl = "https://example.test/watch",
+            formatId = null,
+            hasDiscoveredFormats = true,
+        )
+
+        assertEquals("https://example.test/watch", route.url)
+        assertFalse(route.isDirectMedia)
+    }
+
+    @Test
+    fun `extensionless video MIME falls back to detected stream when discovery has no formats`() {
+        val route = BrowserViewModel.resolveMediaDownloadRoute(
+            videoUrl = "https://cdn.example.test/stream?quality=720",
+            mimeType = "video/mp4",
+            pageUrl = "https://example.test/watch",
+            formatId = null,
+            hasDiscoveredFormats = false,
+        )
+
+        assertEquals("https://cdn.example.test/stream?quality=720", route.url)
+        assertTrue(route.isDirectMedia)
+    }
+
+    @Test
     fun `audio extraction prefers page url and routes through yt-dlp`() {
         val route = BrowserViewModel.resolveMediaDownloadRoute(
             videoUrl = "https://cdn.example.test/video.mp4?token=abc",

@@ -233,7 +233,7 @@ impl Demuxer for WavDemuxer {
         let n = self.io.read(&mut data)?;
 
         if n == 0 {
-            return Ok(None);
+            return Err(Message::Container("unexpected end of wav data"));
         }
 
         data.truncate(n);
@@ -548,5 +548,53 @@ impl Probe for WavProbe {
 
     fn create_muxer(io: Box<dyn Io>) -> Result<Box<dyn Muxer>> {
         Ok(Box::new(WavMuxer::new(io)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Read, Write};
+
+    use crate::{Io, Message, traits::Demuxer};
+
+    use super::WavDemuxer;
+
+    struct MemoryIo(Cursor<Vec<u8>>);
+
+    impl Io for MemoryIo {
+        fn read(&mut self, buffer: &mut [u8]) -> crate::Result<usize> {
+            Ok(self.0.read(buffer)?)
+        }
+
+        fn write(&mut self, buffer: &[u8]) -> crate::Result<usize> {
+            Ok(self.0.write(buffer)?)
+        }
+    }
+
+    #[test]
+    fn truncated_data_chunk_returns_an_error() {
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&0u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8_000u32.to_le_bytes());
+        wav.extend_from_slice(&8_000u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&4u32.to_le_bytes());
+        wav.extend_from_slice(&[0x01, 0x02]);
+
+        let mut demuxer =
+            WavDemuxer::new(Box::new(MemoryIo(Cursor::new(wav)))).expect("valid WAV header");
+
+        assert!(matches!(demuxer.read(), Ok(Some(_))));
+        assert!(matches!(
+            demuxer.read(),
+            Err(Message::Container("unexpected end of wav data"))
+        ));
     }
 }

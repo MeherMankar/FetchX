@@ -17,8 +17,6 @@
 /apps/browser/extension/dist-chromium/
 /apps/browser/extension/dist-firefox/
 /apps/android/.kotlin/
-/.agents/tasks/**/*.json
-/.agents/
 .agents
 node_modules/
 package-lock.json
