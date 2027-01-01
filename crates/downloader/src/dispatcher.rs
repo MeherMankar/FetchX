@@ -3,13 +3,15 @@ use std::time::Duration;
 
 use fetchx_models::{DownloadId, DownloadItem, EngineKind, HttpCredentials};
 use fetchx_storage::DownloadRepository;
-use reqwest::{Client, Url, header::CONTENT_TYPE};
+use reqwest::{Method, Url, header::CONTENT_TYPE};
 use tokio::sync::watch;
 
 use crate::{
     DirectHttpEngine, DownloadEngine, DownloadEngineError, Ed2kEngine, FtpEngine, HlsEngine,
     HttpOriginCooldowns, ManagedDownloadControl, ManagedDownloadEngine, MetalinkEngine,
-    NativeTorrentEngine, SftpEngine, YtDlpEngine, YtDlpFormat, is_hls_url,
+    NativeTorrentEngine, SftpEngine, YtDlpEngine, YtDlpFormat,
+    http::{SafeHttpRequestConfig, send_safe_http_request},
+    is_hls_url,
 };
 
 /// Routes work to the selected backend without moving engine selection into the queue.
@@ -23,7 +25,6 @@ pub struct EngineDispatcher<R> {
     sftp: Option<Arc<SftpEngine<R>>>,
     metalink: Option<Arc<MetalinkEngine<R>>>,
     ed2k: Option<Arc<Ed2kEngine<R>>>,
-    probe_client: Client,
     origin_cooldowns: Arc<HttpOriginCooldowns>,
 }
 
@@ -42,10 +43,6 @@ where
             sftp: None,
             metalink: None,
             ed2k: None,
-            probe_client: Client::builder()
-                .timeout(Duration::from_secs(5))
-                .build()
-                .expect("default HLS probe client configuration is valid"),
             origin_cooldowns: Arc::new(HttpOriginCooldowns::new()),
         }
     }
@@ -217,9 +214,23 @@ where
                 }
             }
         }
-        let response = self.probe_client.head(url.clone()).send().await;
-        let is_hls = response.is_ok_and(|response| {
-            self.origin_cooldowns.record_response(&url, &response);
+        let timeout = Duration::from_secs(5);
+        let config = SafeHttpRequestConfig {
+            connect_timeout: timeout,
+            read_timeout: timeout,
+            request_timeout: Some(timeout),
+            user_agent: None,
+            proxy_url: None,
+            allow_loopback_fixture: cfg!(any(
+                test,
+                feature = "phase28-benchmark-local-http",
+                feature = "phase30-queue-fault-injection",
+                feature = "phase30-android-test-local-http"
+            )),
+        };
+        let response = send_safe_http_request(Method::HEAD, &url, &config, |_| Vec::new()).await;
+        let is_hls = response.is_ok_and(|(response, final_url)| {
+            self.origin_cooldowns.record_response(&final_url, &response);
             response.status().is_success()
                 && response
                     .headers()

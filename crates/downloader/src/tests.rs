@@ -26,7 +26,7 @@ use tokio::{
 
 use crate::{
     AdaptiveConfig, BandwidthControl, BandwidthLimiter, DirectHttpEngine, DownloadEngineError,
-    HttpEngineConfig, ManagedDownloadControl, ManagedDownloadEngine,
+    HttpEngineConfig, ManagedDownloadControl, ManagedDownloadEngine, http::Ed2kSourceOverride,
 };
 
 struct TestDirectory(PathBuf);
@@ -2177,6 +2177,104 @@ async fn missing_partial_file_is_not_resumed_and_download_restarts_from_zero()
 }
 
 #[tokio::test]
+async fn ed2k_download_preserves_source_and_verifies_md4() -> Result<(), Box<dyn Error>> {
+    let body = b"valid ed2k payload";
+    let expected_hash = hex::encode(md4::Md4::digest(body));
+    let (url, server) = start_scripted_server(vec![scripted_response(200, &[], body)]).await?;
+    let (database, engine, directory) = setup_engine(HttpEngineConfig {
+        minimum_segmented_file_size: u64::MAX,
+        ..HttpEngineConfig::default()
+    })
+    .await?;
+    let source_url = format!(
+        "ed2k://|file|payload.bin|{}|{}|/",
+        body.len(),
+        expected_hash
+    );
+    let destination = directory.destination("ed2k-payload.bin");
+    let item = DownloadItem::new(
+        DownloadId::new(),
+        DownloadSource::new(&source_url, EngineKind::Ed2k)?,
+        FileName::new("payload.bin")?,
+        destination.clone(),
+        Timestamp::from_unix_millis(1),
+    );
+    let id = item.id();
+    database.downloads().create(&item).await?;
+    let (_sender, cancellation) = watch::channel(false);
+
+    engine
+        .download_ed2k(
+            id,
+            cancellation,
+            Ed2kSourceOverride {
+                url: reqwest::Url::parse(&url)?,
+                size: body.len() as u64,
+                hash: expected_hash,
+            },
+        )
+        .await?;
+
+    server.await?;
+    let stored = database
+        .downloads()
+        .get(id)
+        .await?
+        .ok_or("ED2K item disappeared from persistence")?;
+    assert_eq!(stored.source().url(), source_url);
+    assert_eq!(tokio::fs::read(destination).await?, body);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ed2k_hash_mismatch_does_not_publish_destination() -> Result<(), Box<dyn Error>> {
+    let body = b"incorrect ed2k payload";
+    let expected_hash = hex::encode(md4::Md4::digest(b"different payload"));
+    let (url, server) = start_scripted_server(vec![scripted_response(200, &[], body)]).await?;
+    let (database, engine, directory) = setup_engine(HttpEngineConfig {
+        minimum_segmented_file_size: u64::MAX,
+        ..HttpEngineConfig::default()
+    })
+    .await?;
+    let source_url = format!(
+        "ed2k://|file|payload.bin|{}|{}|/",
+        body.len(),
+        expected_hash
+    );
+    let destination = directory.destination("ed2k-invalid.bin");
+    let item = DownloadItem::new(
+        DownloadId::new(),
+        DownloadSource::new(&source_url, EngineKind::Ed2k)?,
+        FileName::new("payload.bin")?,
+        destination.clone(),
+        Timestamp::from_unix_millis(1),
+    );
+    let id = item.id();
+    database.downloads().create(&item).await?;
+    let (_sender, cancellation) = watch::channel(false);
+
+    let result = engine
+        .download_ed2k(
+            id,
+            cancellation,
+            Ed2kSourceOverride {
+                url: reqwest::Url::parse(&url)?,
+                size: body.len() as u64,
+                hash: expected_hash,
+            },
+        )
+        .await;
+
+    server.await?;
+    assert!(matches!(
+        result,
+        Err(DownloadEngineError::MetalinkChecksumMismatch { .. })
+    ));
+    assert!(!destination.exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn abrupt_subprocess_termination_recovers_and_completes_http_download()
 -> Result<(), Box<dyn Error>> {
     const CHILD_MODE: &str = "FETCHX_PROCESS_RECOVERY_CHILD";
@@ -4105,7 +4203,7 @@ async fn ftp_normal_download_via_in_process_server() -> Result<(), Box<dyn Error
 
     let dir = tempfile::tempdir()?;
     let dest = dir.path().join("ftp-normal.bin");
-    let url = format!("ftp://{addr}/file.bin");
+    let url = format!("ftp://localhost:{}/file.bin", addr.port());
 
     let item = DownloadItem::new(
         DownloadId::new(),

@@ -39,9 +39,12 @@ use tracing::{info, warn};
 use crate::{
     BandwidthControl, DirectHttpEngine, DownloadEngine, DownloadEngineError,
     ManagedDownloadControl, ManagedDownloadEngine,
+    http::{SafeHttpRequestConfig, read_response_limited, send_safe_http_request},
 };
 
 // ── Constants ─────────────────────────────────────────────────────────────────
+const MAX_METALINK_MANIFEST_BYTES: usize = 10 * 1024 * 1024;
+const METALINK_MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ── Public data types ─────────────────────────────────────────────────────────
 
@@ -711,21 +714,33 @@ where
         source: &str,
         _control: &ManagedDownloadControl,
     ) -> Result<String, DownloadEngineError> {
-        if source.starts_with("http://") || source.starts_with("https://") {
-            // Use a simple one-off reqwest GET for the manifest.
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
-                .build()
-                .map_err(DownloadEngineError::ClientConfiguration)?;
-            let response = client
-                .get(source)
-                .send()
-                .await
-                .map_err(DownloadEngineError::Request)?;
+        if let Ok(url) = reqwest::Url::parse(source)
+            && matches!(url.scheme(), "http" | "https")
+        {
+            let config = SafeHttpRequestConfig {
+                connect_timeout: METALINK_MANIFEST_TIMEOUT,
+                read_timeout: METALINK_MANIFEST_TIMEOUT,
+                request_timeout: Some(METALINK_MANIFEST_TIMEOUT),
+                user_agent: None,
+                proxy_url: None,
+                allow_loopback_fixture: false,
+            };
+            let (response, _) =
+                send_safe_http_request(reqwest::Method::GET, &url, &config, |_| Vec::new()).await?;
             if !response.status().is_success() {
                 return Err(DownloadEngineError::HttpStatus(response.status().as_u16()));
             }
-            response.text().await.map_err(DownloadEngineError::Request)
+            let bytes = read_response_limited(response, MAX_METALINK_MANIFEST_BYTES)
+                .await
+                .map_err(|error| match error {
+                    DownloadEngineError::InvalidUrl => DownloadEngineError::MetalinkError(
+                        "manifest exceeds the 10 MiB limit".to_owned(),
+                    ),
+                    error => error,
+                })?;
+            String::from_utf8(bytes).map_err(|_| {
+                DownloadEngineError::MetalinkError("manifest file is not valid UTF-8".to_owned())
+            })
         } else {
             // Local file path or file:// URI.
             let path = if let Some(stripped) = source.strip_prefix("file://") {
@@ -733,7 +748,20 @@ where
             } else {
                 PathBuf::from(source)
             };
-            let bytes = fs::read(&path).await.map_err(DownloadEngineError::Io)?;
+            let file = fs::File::open(&path)
+                .await
+                .map_err(DownloadEngineError::Io)?;
+            let mut limited = file.take((MAX_METALINK_MANIFEST_BYTES + 1) as u64);
+            let mut bytes = Vec::new();
+            limited
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(DownloadEngineError::Io)?;
+            if bytes.len() > MAX_METALINK_MANIFEST_BYTES {
+                return Err(DownloadEngineError::MetalinkError(
+                    "manifest exceeds the 10 MiB limit".to_owned(),
+                ));
+            }
             String::from_utf8(bytes).map_err(|_| {
                 DownloadEngineError::MetalinkError("manifest file is not valid UTF-8".to_owned())
             })
@@ -1756,7 +1784,10 @@ mod tests {
     use fetchx_storage::{Database, DownloadRepository};
     use tokio::sync::watch;
 
-    use super::{MetalinkEngine, check_filename_safety, compute_hash, parse_metalink};
+    use super::{
+        MAX_METALINK_MANIFEST_BYTES, MetalinkEngine, check_filename_safety, compute_hash,
+        parse_metalink,
+    };
     use crate::{
         BandwidthControl, DirectHttpEngine, DownloadEngine, DownloadEngineError,
         ManagedDownloadControl, ManagedDownloadEngine,
@@ -1999,6 +2030,49 @@ mod tests {
         );
         let metalink = MetalinkEngine::new(repo, http_arc);
         (metalink, http)
+    }
+
+    fn empty_control() -> ManagedDownloadControl {
+        let (_, cancellation) = watch::channel(false);
+        let (_, pause) = watch::channel(false);
+        let (_, connection_limit) = watch::channel(1);
+        ManagedDownloadControl {
+            cancellation,
+            pause,
+            connection_limit,
+            resource_demand: None,
+            bandwidth: BandwidthControl::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn metalink_manifest_rejects_private_http_targets() -> Result<(), Box<dyn Error>> {
+        let db = Database::connect("sqlite::memory:").await?;
+        let (engine, _) = make_engine(&db).await;
+
+        assert!(matches!(
+            engine
+                .fetch_manifest("http://127.0.0.1:9/manifest.meta4", &empty_control())
+                .await,
+            Err(DownloadEngineError::InvalidUrl)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn metalink_manifest_rejects_oversized_local_files() -> Result<(), Box<dyn Error>> {
+        let db = Database::connect("sqlite::memory:").await?;
+        let (engine, _) = make_engine(&db).await;
+        let file = tempfile::NamedTempFile::new()?;
+        tokio::fs::write(file.path(), vec![b'x'; MAX_METALINK_MANIFEST_BYTES + 1]).await?;
+
+        assert!(matches!(
+            engine
+                .fetch_manifest(&file.path().to_string_lossy(), &empty_control())
+                .await,
+            Err(DownloadEngineError::MetalinkError(_))
+        ));
+        Ok(())
     }
 
     fn make_metalink_item(

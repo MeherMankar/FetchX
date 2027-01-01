@@ -15,7 +15,7 @@ use sqlx::{Row, SqlitePool, migrate::Migration};
 use crate::{Database, StorageError, database::MIGRATOR};
 
 pub const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 1;
-pub const CURRENT_SCHEMA_VERSION: i64 = 16;
+pub const CURRENT_SCHEMA_VERSION: i64 = 17;
 static SNAPSHOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const REQUIRED_TABLES: &[&str] = &[
@@ -1015,6 +1015,113 @@ mod tests {
             .ok_or("existing download was lost during migration")?;
         assert_eq!(migrated.source().download_subtitles(), None);
         assert_eq!(migrated.source().subtitle_langs(), None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migration_from_v16_preserves_rows_and_allows_ed2k() -> Result<(), Box<dyn Error>> {
+        use fetchx_models::{
+            DownloadId, DownloadItem, DownloadSource, EngineKind, FileName, Timestamp,
+        };
+
+        use crate::DownloadRepository as _;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("v16.db");
+        create_database_at_version(&path, 16).await?;
+        let old_database = Database::open_existing_path(&path).await?;
+        let existing_id = DownloadId::new();
+        let timestamp = i64::try_from(Timestamp::now()?.as_unix_millis())?;
+        sqlx::query(
+            "INSERT INTO downloads (
+                id, source_url, engine_kind, filename, destination, status, priority,
+                downloaded_bytes, created_at, updated_at, queue_order, queue_id
+             ) VALUES (?, ?, 'direct_http', ?, ?, 'queued', 'normal', 0, ?, ?, 1, 'kept')",
+        )
+        .bind(existing_id.to_string())
+        .bind("https://example.test/archive")
+        .bind("archive.bin")
+        .bind("downloads/archive.bin")
+        .bind(timestamp)
+        .bind(timestamp)
+        .execute(old_database.pool())
+        .await?;
+        sqlx::query(
+            "INSERT INTO torrent_metadata (
+                download_id, source_type, magnet_uri, info_hash, torrent_name, destination,
+                metadata_state, selected_file_indexes, selected_total_bytes, seed_state,
+                uploaded_bytes, upload_speed_bps, peer_count, seed_count, created_at, updated_at
+             ) VALUES (?, 'magnet', 'magnet:?xt=urn:btih:test', 'test-hash', 'archive',
+                'downloads/archive', 'pending', '[]', 0, 'downloading', 0, 0, 0, 0, ?, ?)",
+        )
+        .bind(existing_id.to_string())
+        .bind(timestamp)
+        .bind(timestamp)
+        .execute(old_database.pool())
+        .await?;
+        sqlx::query(
+            "INSERT INTO download_schedules (
+                download_id, scheduled_at_ms, enabled, created_at_ms, updated_at_ms
+             ) VALUES (?, ?, 1, ?, ?)",
+        )
+        .bind(existing_id.to_string())
+        .bind(timestamp)
+        .bind(timestamp)
+        .bind(timestamp)
+        .execute(old_database.pool())
+        .await?;
+        let pool = old_database.pool().clone();
+        drop(old_database);
+        pool.close().await;
+
+        let database = Database::connect_path(&path).await?;
+        assert_eq!(
+            database.check().await?.schema.database_schema_version,
+            Some(CURRENT_SCHEMA_VERSION)
+        );
+        assert!(database.downloads().get(existing_id).await?.is_some());
+        let preserved_queue_id: Option<String> =
+            sqlx::query_scalar("SELECT queue_id FROM downloads WHERE id = ?")
+                .bind(existing_id.to_string())
+                .fetch_one(database.pool())
+                .await?;
+        assert_eq!(preserved_queue_id.as_deref(), Some("kept"));
+        let schedule_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM download_schedules WHERE download_id = ?")
+                .bind(existing_id.to_string())
+                .fetch_one(database.pool())
+                .await?;
+        assert_eq!(schedule_count, 1);
+        let preserved_info_hash: String =
+            sqlx::query_scalar("SELECT info_hash FROM torrent_metadata WHERE download_id = ?")
+                .bind(existing_id.to_string())
+                .fetch_one(database.pool())
+                .await?;
+        assert_eq!(preserved_info_hash, "test-hash");
+        let foreign_key_violations: Vec<sqlx::sqlite::SqliteRow> =
+            sqlx::query("PRAGMA foreign_key_check")
+                .fetch_all(database.pool())
+                .await?;
+        assert!(foreign_key_violations.is_empty());
+
+        let ed2k_id = DownloadId::new();
+        let ed2k_item = DownloadItem::new(
+            ed2k_id,
+            DownloadSource::new(
+                "ed2k://|file|archive.bin|7|aabbccddeeff00112233445566778899|/",
+                EngineKind::Ed2k,
+            )?,
+            FileName::new("archive.bin")?,
+            directory.path().join("archive.bin"),
+            Timestamp::now()?,
+        );
+        database.downloads().create(&ed2k_item).await?;
+        let stored_ed2k = database
+            .downloads()
+            .get(ed2k_id)
+            .await?
+            .ok_or("ED2K row was not persisted")?;
+        assert_eq!(stored_ed2k.source().engine(), EngineKind::Ed2k);
         Ok(())
     }
 

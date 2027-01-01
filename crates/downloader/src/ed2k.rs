@@ -15,7 +15,7 @@ use fetchx_storage::DownloadRepository;
 
 use crate::{
     DirectHttpEngine, DownloadEngine, DownloadEngineError, ManagedDownloadControl,
-    ManagedDownloadEngine,
+    ManagedDownloadEngine, http::Ed2kSourceOverride,
 };
 
 // ── URI parsing ────────────────────────────────────────────────────────────
@@ -109,13 +109,19 @@ where
         }
 
         let link = parse_ed2k_uri(item.source().url()).ok_or(DownloadEngineError::InvalidUrl)?;
-        let http_url = ed2k_to_http_url(&link);
-
-        // Rewrite the stored URL to the HTTP gateway URL so the DirectHttp
-        // engine reads the correct source from the database.
-        self.repository.update_source_url(id, &http_url).await?;
-
-        Box::pin(self.http.download(id, cancellation)).await
+        let url = reqwest::Url::parse(&ed2k_to_http_url(&link))
+            .map_err(|_| DownloadEngineError::InvalidUrl)?;
+        self.http
+            .download_ed2k(
+                id,
+                cancellation,
+                Ed2kSourceOverride {
+                    url,
+                    size: link.size,
+                    hash: link.hash,
+                },
+            )
+            .await
     }
 }
 
@@ -139,12 +145,19 @@ where
         }
 
         let link = parse_ed2k_uri(item.source().url()).ok_or(DownloadEngineError::InvalidUrl)?;
-        let http_url = ed2k_to_http_url(&link);
-
-        // Rewrite the stored URL to the HTTP gateway URL.
-        self.repository.update_source_url(id, &http_url).await?;
-
-        Box::pin(self.http.download_managed(id, control)).await
+        let url = reqwest::Url::parse(&ed2k_to_http_url(&link))
+            .map_err(|_| DownloadEngineError::InvalidUrl)?;
+        self.http
+            .download_managed_ed2k(
+                id,
+                control,
+                Ed2kSourceOverride {
+                    url,
+                    size: link.size,
+                    hash: link.hash,
+                },
+            )
+            .await
     }
 
     fn supports_active_pause(&self, _engine: EngineKind) -> bool {

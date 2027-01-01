@@ -28,7 +28,7 @@ use fetchx_models::{
     DownloadId, DownloadItem, DownloadProgress, DownloadStatus, EngineKind, Timestamp,
 };
 use fetchx_storage::DownloadRepository;
-use reqwest::{Client, Url};
+use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
 use tokio::{
     fs::{self, OpenOptions},
@@ -40,7 +40,9 @@ use tracing::{info, warn};
 
 use crate::{
     BandwidthControl, DownloadEngine, DownloadEngineError, ManagedDownloadControl,
-    ManagedDownloadEngine, load_context_headers,
+    ManagedDownloadEngine,
+    http::{SafeHttpRequestConfig, read_response_limited, send_safe_http_request},
+    load_context_headers,
     origin_cooldown::HttpOriginCooldowns,
     retry::{RetryPolicy, retry_after_delay},
 };
@@ -145,6 +147,7 @@ struct HlsSegmentRuntime {
     downloaded_bytes: Arc<AtomicU64>,
     bandwidth: BandwidthControl,
     origin_cooldowns: Arc<HttpOriginCooldowns>,
+    config: HlsEngineConfig,
     extra_headers: Vec<(String, String)>,
     primary_url: Url,
 }
@@ -176,7 +179,6 @@ pub struct VariantStream {
 pub struct HlsEngine<R> {
     repository: R,
     state_machine: DownloadStateMachine<R>,
-    client: Client,
     config: HlsEngineConfig,
     origin_cooldowns: Arc<HttpOriginCooldowns>,
 }
@@ -195,22 +197,13 @@ where
         repository: R,
         config: HlsEngineConfig,
     ) -> Result<Self, DownloadEngineError> {
-        let mut builder = Client::builder()
-            .user_agent(&config.user_agent)
-            .connect_timeout(config.connect_timeout)
-            .read_timeout(config.read_timeout);
         if let Some(proxy_url) = &config.proxy_url {
-            let proxy = reqwest::Proxy::all(proxy_url.as_str())
+            reqwest::Proxy::all(proxy_url.as_str())
                 .map_err(DownloadEngineError::ClientConfiguration)?;
-            builder = builder.proxy(proxy);
         }
-        let client = builder
-            .build()
-            .map_err(DownloadEngineError::ClientConfiguration)?;
         Ok(Self {
             state_machine: DownloadStateMachine::new(repository.clone()),
             repository,
-            client,
             config,
             origin_cooldowns: Arc::new(HttpOriginCooldowns::new()),
         })
@@ -467,11 +460,11 @@ where
             if *control.cancellation.borrow_and_update() {
                 return Err(DownloadEngineError::Cancelled);
             }
-            let body = self
+            let (body, manifest_url) = self
                 .fetch_manifest(&current_url, control, extra_headers, url)
                 .await?;
             let text = String::from_utf8(body).map_err(|_| DownloadEngineError::InvalidUrl)?;
-            match parse_playlist(&text, &current_url)? {
+            match parse_playlist(&text, &manifest_url)? {
                 PlaylistKind::Media(segments) => return Ok(segments),
                 PlaylistKind::Master(variants) => {
                     let best = variants
@@ -492,25 +485,45 @@ where
         control: &mut ManagedDownloadControl,
         extra_headers: &[(String, String)],
         primary_url: &Url,
-    ) -> Result<Vec<u8>, DownloadEngineError> {
+    ) -> Result<(Vec<u8>, Url), DownloadEngineError> {
         self.wait_for_origin_cooldown(url, control).await?;
-        let mut request = self.client.get(url.clone());
-        for (name, value) in hls_headers_for_url(extra_headers, url, primary_url) {
-            request = request.header(name, value);
-        }
-        let response = request.send().await.map_err(DownloadEngineError::Request)?;
-        self.origin_cooldowns.record_response(url, &response);
+        let config = self.safe_http_config(None);
+        let request = send_safe_http_request(Method::GET, url, &config, |target| {
+            hls_headers_for_url(extra_headers, target, primary_url)
+        });
+        tokio::pin!(request);
+        let (response, final_url) = loop {
+            tokio::select! {
+                biased;
+                changed = control.cancellation.changed() => {
+                    if changed.is_err() || *control.cancellation.borrow_and_update() {
+                        return Err(DownloadEngineError::Cancelled);
+                    }
+                }
+                changed = control.pause.changed() => {
+                    if changed.is_err() || *control.pause.borrow_and_update() {
+                        return Err(DownloadEngineError::Paused);
+                    }
+                }
+                result = &mut request => break result?,
+            }
+        };
+        self.origin_cooldowns.record_response(&final_url, &response);
         if !response.status().is_success() {
             return Err(DownloadEngineError::HttpStatus(response.status().as_u16()));
         }
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(DownloadEngineError::Request)?;
-        if bytes.len() > MAX_MANIFEST_BYTES {
-            return Err(DownloadEngineError::InvalidUrl);
-        }
-        Ok(bytes.to_vec())
+        let bytes = read_response_limited_controlled(
+            response,
+            MAX_MANIFEST_BYTES,
+            &mut control.cancellation,
+            &mut control.pause,
+        )
+        .await?;
+        Ok((bytes, final_url))
+    }
+
+    fn safe_http_config(&self, request_timeout: Option<Duration>) -> SafeHttpRequestConfig<'_> {
+        safe_hls_http_config(&self.config, request_timeout)
     }
 
     async fn wait_for_origin_cooldown(
@@ -611,19 +624,18 @@ where
                 next_segment += 1;
                 let segment = segments[index].clone();
                 let path = segment_path(workspace, index);
-                let client = self.client.clone();
                 let cancel = cancel_tx.subscribe();
                 let runtime = HlsSegmentRuntime {
                     downloaded_bytes: Arc::clone(&downloaded_bytes),
                     bandwidth: control.bandwidth.clone(),
                     origin_cooldowns: Arc::clone(&self.origin_cooldowns),
+                    config: self.config.clone(),
                     extra_headers: extra_headers.clone(),
                     primary_url: primary_url.clone(),
                 };
                 join_set.spawn(async move {
                     let size =
-                        download_one_segment(&client, &segment, &path, index, cancel, runtime)
-                            .await?;
+                        download_one_segment(&segment, &path, index, cancel, runtime).await?;
                     Ok((index, size))
                 });
             }
@@ -870,7 +882,6 @@ fn hls_init_path(workspace: &Path, init: &HlsInit) -> PathBuf {
 }
 
 async fn download_init(
-    client: &Client,
     init: &HlsInit,
     workspace: &Path,
     runtime: &HlsSegmentRuntime,
@@ -886,50 +897,96 @@ async fn download_init(
 
     let url = Url::parse(&init.uri).map_err(|_| DownloadEngineError::InvalidUrl)?;
     wait_for_origin_cooldown(&runtime.origin_cooldowns, &url, cancel).await?;
-    let mut request = client.get(url.clone());
-    for (name, value) in hls_headers_for_url(&runtime.extra_headers, &url, &runtime.primary_url) {
-        request = request.header(name, value);
-    }
-    if let Some(range) = init.byte_range.as_ref() {
-        request = request.header(
-            reqwest::header::RANGE,
-            format!(
-                "bytes={}-{}",
-                range.offset,
-                range.offset.saturating_add(range.length).saturating_sub(1)
-            ),
-        );
-    }
+    let config = safe_hls_http_config(&runtime.config, None);
     let response = tokio::select! {
         biased;
         changed = cancel.changed() => {
             let _ = changed;
             return Err(DownloadEngineError::Cancelled);
         }
-        result = request.send() => result.map_err(DownloadEngineError::Request)?,
+        result = send_safe_http_request(
+            Method::GET,
+            &url,
+            &config,
+            |target| {
+                let mut headers =
+                    hls_headers_for_url(&runtime.extra_headers, target, &runtime.primary_url);
+                if let Some(range) = init.byte_range.as_ref() {
+                    headers.push((
+                        reqwest::header::RANGE.as_str().to_owned(),
+                        format!(
+                            "bytes={}-{}",
+                            range.offset,
+                            range.offset.saturating_add(range.length).saturating_sub(1)
+                        ),
+                    ));
+                }
+                headers
+            }
+        ) => result?,
     };
-    runtime.origin_cooldowns.record_response(&url, &response);
+    let (response, final_url) = response;
+    runtime
+        .origin_cooldowns
+        .record_response(&final_url, &response);
     if !response.status().is_success() {
         return Err(DownloadEngineError::HttpStatus(response.status().as_u16()));
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(DownloadEngineError::Request)?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_SEGMENT_SIZE {
-        return Err(DownloadEngineError::InvalidUrl);
+    let temp_path = path.with_extension(format!("{}.part", DownloadId::new()));
+    let result = async {
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_SEGMENT_SIZE)
+        {
+            return Err(DownloadEngineError::InvalidUrl);
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .await
+            .map_err(DownloadEngineError::Io)?;
+        let mut total_bytes = 0_u64;
+        let mut response = response;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(DownloadEngineError::Request)?
+        {
+            total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+            if total_bytes > MAX_SEGMENT_SIZE {
+                return Err(DownloadEngineError::InvalidUrl);
+            }
+            file.write_all(&chunk)
+                .await
+                .map_err(DownloadEngineError::Io)?;
+        }
+        if total_bytes == 0 {
+            return Err(DownloadEngineError::InvalidUrl);
+        }
+        file.flush().await.map_err(DownloadEngineError::Io)?;
+        drop(file);
+        match fs::rename(&temp_path, &path).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                match fs::metadata(&path).await {
+                    Ok(metadata) if metadata.is_file() && metadata.len() > 0 => Ok(()),
+                    Ok(_) => Err(DownloadEngineError::InvalidUrl),
+                    Err(error) => Err(DownloadEngineError::Io(error)),
+                }
+            }
+            Err(error) => Err(DownloadEngineError::Io(error)),
+        }
     }
-    tokio::fs::write(&path, &bytes)
-        .await
-        .map_err(DownloadEngineError::Io)?;
-    Ok(())
+    .await;
+    let _ = fs::remove_file(&temp_path).await;
+    result
 }
 
 // ── Segment download (single segment with retries) ───────────────────────────
 
 /// Downloads a single HLS segment with bounded retries and exponential back-off.
 async fn download_one_segment(
-    client: &Client,
     seg: &HlsSegment,
     path: &Path,
     segment_index: usize,
@@ -949,7 +1006,6 @@ async fn download_one_segment(
 
         attempts = attempts.saturating_add(1);
         match try_download_segment(
-            client,
             &url,
             path,
             segment_index,
@@ -963,13 +1019,12 @@ async fn download_one_segment(
                 if let Some(init) = seg.init.as_ref()
                     && let Some(workspace) = path.parent()
                 {
-                    download_init(client, init, workspace, &runtime, &mut cancel).await?;
+                    download_init(init, workspace, &runtime, &mut cancel).await?;
                 }
                 // Decrypt AES-128 segments; leave DRM segments as-is (encrypted download).
                 match &seg.key {
                     Some(HlsKey::Aes128 { .. }) => {
                         decrypt_segment_aes128(
-                            client,
                             seg.key.as_ref().unwrap(),
                             path,
                             seg.sequence,
@@ -1051,7 +1106,6 @@ async fn wait_for_origin_cooldown(
 
 /// Makes a single attempt to download a segment.
 async fn try_download_segment(
-    client: &Client,
     url: &Url,
     path: &Path,
     _segment_index: usize,
@@ -1072,22 +1126,22 @@ async fn try_download_segment(
     }
 
     let response = {
-        let mut request = client.get(url.clone());
-        for (name, value) in hls_headers_for_url(&runtime.extra_headers, url, &runtime.primary_url)
-        {
-            request = request.header(name, value);
-        }
-        if let Some(range) = byte_range {
-            request = request.header(
-                reqwest::header::RANGE,
-                format!(
-                    "bytes={}-{}",
-                    range.offset,
-                    range.offset.saturating_add(range.length).saturating_sub(1)
-                ),
-            );
-        }
-        let send_fut = request.send();
+        let config = safe_hls_http_config(&runtime.config, None);
+        let send_fut = send_safe_http_request(Method::GET, url, &config, |target| {
+            let mut headers =
+                hls_headers_for_url(&runtime.extra_headers, target, &runtime.primary_url);
+            if let Some(range) = byte_range {
+                headers.push((
+                    reqwest::header::RANGE.as_str().to_owned(),
+                    format!(
+                        "bytes={}-{}",
+                        range.offset,
+                        range.offset.saturating_add(range.length).saturating_sub(1)
+                    ),
+                ));
+            }
+            headers
+        });
         tokio::select! {
             biased;
             changed = cancel.changed() => {
@@ -1098,13 +1152,16 @@ async fn try_download_segment(
                 });
             }
             result = send_fut => result.map_err(|error| SegmentAttemptError {
-                error: DownloadEngineError::Request(error),
+                error,
                 retry_after: None,
             })?
         }
     };
 
-    runtime.origin_cooldowns.record_response(url, &response);
+    let (response, final_url) = response;
+    runtime
+        .origin_cooldowns
+        .record_response(&final_url, &response);
     if !response.status().is_success() {
         let retry_after = response
             .headers()
@@ -1235,7 +1292,6 @@ async fn try_download_segment(
 /// returns `UnsupportedFormat` in the manifest parser — this function is only
 /// called for plain `AES-128`.
 async fn decrypt_segment_aes128(
-    client: &Client,
     key_info: &HlsKey,
     path: &Path,
     segment_sequence: u64,
@@ -1248,19 +1304,23 @@ async fn decrypt_segment_aes128(
     // Fetch the AES key.
     let key_url = Url::parse(aes_uri).map_err(|_| DownloadEngineError::InvalidUrl)?;
     wait_for_origin_cooldown(&runtime.origin_cooldowns, &key_url, cancel).await?;
-    let mut key_request = client.get(key_url.clone());
-    for (name, value) in hls_headers_for_url(&runtime.extra_headers, &key_url, &runtime.primary_url)
-    {
-        key_request = key_request.header(name, value);
-    }
-    let mut key_response = key_request
-        .send()
-        .await
-        .map_err(DownloadEngineError::Request)?;
-    runtime.origin_cooldowns.record_response(
-        &Url::parse(aes_uri).map_err(|_| DownloadEngineError::InvalidUrl)?,
-        &key_response,
-    );
+    let config = safe_hls_http_config(&runtime.config, None);
+    let (mut key_response, final_url) = tokio::select! {
+        biased;
+        changed = cancel.changed() => {
+            let _ = changed;
+            return Err(DownloadEngineError::Cancelled);
+        }
+        result = send_safe_http_request(
+            Method::GET,
+            &key_url,
+            &config,
+            |target| hls_headers_for_url(&runtime.extra_headers, target, &runtime.primary_url),
+        ) => result?,
+    };
+    runtime
+        .origin_cooldowns
+        .record_response(&final_url, &key_response);
     if !key_response.status().is_success() {
         return Err(DownloadEngineError::HttpStatus(
             key_response.status().as_u16(),
@@ -1616,38 +1676,37 @@ fn parse_master_playlist(lines: &[&str], base_url: &Url) -> Vec<VariantStream> {
     variants
 }
 
-/// Fetches the M3U8 at `url` using a plain `reqwest` client and returns the list
+/// Fetches the M3U8 at `url` and returns the list
 /// of variant streams found in a master playlist, or a single synthetic entry
 /// when the URL already points to a media playlist.
 ///
 /// This is a lightweight, one-shot helper for quality-picker UI — it does not
 /// use the full HLS engine or the application state machine.
 pub async fn discover_hls_variants(url: &str) -> Result<Vec<VariantStream>, String> {
-    use reqwest::Client;
-
-    let client = Client::builder()
-        .user_agent(DEFAULT_USER_AGENT)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .read_timeout(READ_TIMEOUT)
-        .build()
-        .map_err(|e| e.to_string())?;
-
     let parsed = Url::parse(url).map_err(|e| e.to_string())?;
-    let response = client
-        .get(parsed.clone())
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let config = SafeHttpRequestConfig {
+        connect_timeout: CONNECT_TIMEOUT,
+        read_timeout: READ_TIMEOUT,
+        request_timeout: None,
+        user_agent: Some(DEFAULT_USER_AGENT),
+        proxy_url: None,
+        allow_loopback_fixture: allow_loopback_fixture(),
+    };
+    let (response, final_url) =
+        send_safe_http_request(Method::GET, &parsed, &config, |_| Vec::new())
+            .await
+            .map_err(|e| e.to_string())?;
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
-    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_MANIFEST_BYTES {
-        return Err("manifest too large".to_owned());
-    }
-    let text = String::from_utf8(bytes.to_vec()).map_err(|_| "non-UTF-8 manifest".to_owned())?;
+    let bytes = match read_response_limited(response, MAX_MANIFEST_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(DownloadEngineError::InvalidUrl) => return Err("manifest too large".to_owned()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let text = String::from_utf8(bytes).map_err(|_| "non-UTF-8 manifest".to_owned())?;
 
-    match parse_playlist(&text, &parsed) {
+    match parse_playlist(&text, &final_url) {
         Ok(PlaylistKind::Master(variants)) => Ok(variants),
         Ok(PlaylistKind::Media(_)) => {
             // Already a media playlist — return a single synthetic entry.
@@ -1660,6 +1719,84 @@ pub async fn discover_hls_variants(url: &str) -> Result<Vec<VariantStream>, Stri
         }
         Err(_) => Err("failed to parse M3U8 playlist".to_owned()),
     }
+}
+
+fn safe_hls_http_config(
+    config: &HlsEngineConfig,
+    request_timeout: Option<Duration>,
+) -> SafeHttpRequestConfig<'_> {
+    SafeHttpRequestConfig {
+        connect_timeout: config.connect_timeout,
+        read_timeout: config.read_timeout,
+        request_timeout,
+        user_agent: Some(&config.user_agent),
+        proxy_url: config.proxy_url.as_deref(),
+        allow_loopback_fixture: allow_loopback_fixture(),
+    }
+}
+
+async fn read_response_limited_controlled(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    cancellation: &mut watch::Receiver<bool>,
+    pause: &mut watch::Receiver<bool>,
+) -> Result<Vec<u8>, DownloadEngineError> {
+    if *cancellation.borrow_and_update() {
+        return Err(DownloadEngineError::Cancelled);
+    }
+    if *pause.borrow_and_update() {
+        return Err(DownloadEngineError::Paused);
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(DownloadEngineError::InvalidUrl);
+    }
+    let mut bytes = Vec::new();
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            changed = cancellation.changed() => {
+                if changed.is_err() || *cancellation.borrow_and_update() {
+                    return Err(DownloadEngineError::Cancelled);
+                }
+                continue;
+            }
+            changed = pause.changed() => {
+                if changed.is_err() || *pause.borrow_and_update() {
+                    return Err(DownloadEngineError::Paused);
+                }
+                continue;
+            }
+            result = response.chunk() => result.map_err(DownloadEngineError::Request)?,
+        };
+        let Some(chunk) = chunk else {
+            return Ok(bytes);
+        };
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(DownloadEngineError::InvalidUrl);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+}
+
+#[cfg(any(
+    test,
+    feature = "phase30-queue-fault-injection",
+    feature = "phase30-android-test-local-http"
+))]
+fn allow_loopback_fixture() -> bool {
+    true
+}
+
+#[cfg(not(any(
+    test,
+    feature = "phase30-queue-fault-injection",
+    feature = "phase30-android-test-local-http"
+)))]
+fn allow_loopback_fixture() -> bool {
+    false
 }
 
 fn parse_media_playlist(
@@ -2717,6 +2854,182 @@ seg0.ts
         );
         assert_eq!(requests.len(), 3);
         assert!(!hls_workspace_path(&directory.destination(), item.id()).exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn downloads_and_atomically_publishes_initialization_segments()
+    -> Result<(), Box<dyn Error>> {
+        let server = LocalHlsServer::start(3).await?;
+        server
+            .add_responses(
+                "/media.m3u8",
+                [LocalResponse::ok(
+                    "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:1.0,\nsegment.m4s\n#EXT-X-ENDLIST\n",
+                )],
+            )
+            .await;
+        server
+            .add_responses("/init.mp4", [LocalResponse::ok(b"init")])
+            .await;
+        server
+            .add_responses("/segment.m4s", [LocalResponse::ok(b"segment")])
+            .await;
+
+        let directory = TestDirectory::new()?;
+        let database = Database::connect("sqlite::memory:").await?;
+        let item = create_hls_item(
+            &database,
+            &format!("{}/media.m3u8", server.base_url),
+            &directory.destination(),
+        )
+        .await?;
+        let engine = create_hls_engine(&database, 1).await?;
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+        let completed = engine.download(item.id(), cancel_rx).await?;
+        server.finish().await?;
+
+        assert_eq!(completed.status(), DownloadStatus::Completed);
+        assert_eq!(
+            tokio::fs::read(directory.destination()).await?,
+            b"initsegment"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn follows_manifest_redirect_and_resolves_relative_segments_from_final_url()
+    -> Result<(), Box<dyn Error>> {
+        let server = LocalHlsServer::start(3).await?;
+        let mut redirect = LocalResponse::status(302);
+        redirect
+            .headers
+            .push(("Location".to_owned(), "/nested/media.m3u8".to_owned()));
+        server.add_responses("/entry.m3u8", [redirect]).await;
+        server
+            .add_responses(
+                "/nested/media.m3u8",
+                [LocalResponse::ok(media_playlist(&["segment.ts"]))],
+            )
+            .await;
+        server
+            .add_responses("/nested/segment.ts", [LocalResponse::ok(b"segment")])
+            .await;
+
+        let directory = TestDirectory::new()?;
+        let database = Database::connect("sqlite::memory:").await?;
+        let item = create_hls_item(
+            &database,
+            &format!("{}/entry.m3u8", server.base_url),
+            &directory.destination(),
+        )
+        .await?;
+        let engine = create_hls_engine(&database, 1).await?;
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+        let completed = engine.download(item.id(), cancel_rx).await;
+        let observed_requests = server.requests.lock().await.clone();
+
+        assert!(
+            completed.is_ok(),
+            "redirected HLS transfer failed: {completed:?}; requests: {observed_requests:?}"
+        );
+        let requests = server.finish().await?;
+        let completed = completed.unwrap();
+        assert_eq!(completed.status(), DownloadStatus::Completed);
+        assert_eq!(tokio::fs::read(directory.destination()).await?, b"segment");
+        assert_eq!(
+            requests,
+            ["/entry.m3u8", "/nested/media.m3u8", "/nested/segment.ts"]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejects_redirects_to_private_addresses() -> Result<(), Box<dyn Error>> {
+        let server = LocalHlsServer::start(1).await?;
+        let mut redirect = LocalResponse::status(302);
+        redirect.headers.push((
+            "Location".to_owned(),
+            "http://192.168.1.1/private.m3u8".to_owned(),
+        ));
+        server.add_responses("/entry.m3u8", [redirect]).await;
+
+        let result = discover_hls_variants(&format!("{}/entry.m3u8", server.base_url)).await;
+        let requests = server.finish().await?;
+
+        assert!(result.is_err());
+        assert_eq!(requests, ["/entry.m3u8"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejects_response_bodies_over_the_configured_limit() -> Result<(), Box<dyn Error>> {
+        let server = LocalHlsServer::start(1).await?;
+        server
+            .add_responses("/body", [LocalResponse::ok(b"larger than limit")])
+            .await;
+        let url = Url::parse(&format!("{}/body", server.base_url))?;
+        let config = SafeHttpRequestConfig {
+            connect_timeout: CONNECT_TIMEOUT,
+            read_timeout: READ_TIMEOUT,
+            request_timeout: None,
+            user_agent: Some(DEFAULT_USER_AGENT),
+            proxy_url: None,
+            allow_loopback_fixture: true,
+        };
+        let (response, _) =
+            send_safe_http_request(Method::GET, &url, &config, |_| Vec::new()).await?;
+
+        assert!(matches!(
+            read_response_limited(response, 4).await,
+            Err(DownloadEngineError::InvalidUrl)
+        ));
+        server.finish().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_a_slow_manifest_body() -> Result<(), Box<dyn Error>> {
+        let server = LocalHlsServer::start(1).await?;
+        let (first_chunk_tx, first_chunk_rx) = oneshot::channel();
+        let mut slow_response = LocalResponse::ok(b"slow manifest body");
+        slow_response.chunk_size = 1;
+        slow_response.chunk_delay = Duration::from_secs(2);
+        slow_response.first_chunk = Some(first_chunk_tx);
+        server.add_responses("/slow.m3u8", [slow_response]).await;
+
+        let url = Url::parse(&format!("{}/slow.m3u8", server.base_url))?;
+        let config = SafeHttpRequestConfig {
+            connect_timeout: CONNECT_TIMEOUT,
+            read_timeout: READ_TIMEOUT,
+            request_timeout: None,
+            user_agent: Some(DEFAULT_USER_AGENT),
+            proxy_url: None,
+            allow_loopback_fixture: true,
+        };
+        let (response, _) =
+            send_safe_http_request(Method::GET, &url, &config, |_| Vec::new()).await?;
+        let (cancel_tx, mut cancellation) = watch::channel(false);
+        let (_pause_tx, mut pause) = watch::channel(false);
+        let reader = tokio::spawn(async move {
+            read_response_limited_controlled(
+                response,
+                MAX_MANIFEST_BYTES,
+                &mut cancellation,
+                &mut pause,
+            )
+            .await
+        });
+
+        first_chunk_rx.await?;
+        cancel_tx.send(true)?;
+        assert!(matches!(
+            timeout(Duration::from_millis(500), reader).await??,
+            Err(DownloadEngineError::Cancelled)
+        ));
+        server.finish().await?;
         Ok(())
     }
 

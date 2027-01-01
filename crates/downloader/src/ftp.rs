@@ -17,7 +17,7 @@
 
 use std::{
     io::{Read, Write},
-    net::TcpStream,
+    net::{IpAddr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -36,7 +36,7 @@ use tracing::{info, warn};
 
 use crate::{
     BandwidthControl, DownloadEngine, DownloadEngineError, ManagedDownloadControl,
-    ManagedDownloadEngine, retry::RetryPolicy,
+    ManagedDownloadEngine, http::is_blocked_target, retry::RetryPolicy,
 };
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -226,6 +226,17 @@ where
         let tmp = temporary_path(&destination);
 
         let (host, port, path, username) = parse_ftp_url(&url_str)?;
+        let addresses = tokio::time::timeout(
+            self.config.connect_timeout,
+            tokio::net::lookup_host((host.as_str(), port)),
+        )
+        .await
+        .map_err(|_| DownloadEngineError::FtpError("resolve timed out".to_owned()))?
+        .map_err(|error| DownloadEngineError::FtpError(format!("resolve: {error}")))?
+        .collect::<Vec<_>>();
+        if addresses.is_empty() {
+            return Err(DownloadEngineError::InvalidUrl);
+        }
 
         let resume_offset: u64 = std::fs::metadata(&tmp)
             .ok()
@@ -287,7 +298,7 @@ where
         let ftp_task = tokio::task::spawn_blocking(move || {
             ftp_blocking(BlockingParams {
                 host,
-                port,
+                addresses,
                 path,
                 username: effective_username,
                 password,
@@ -539,7 +550,7 @@ where
 #[derive(Clone)]
 struct BlockingParams {
     host: String,
-    port: u16,
+    addresses: Vec<SocketAddr>,
     path: String,
     username: Option<String>,
     /// Password for FTP authentication. Never logged.
@@ -561,12 +572,31 @@ struct BlockingParams {
 /// Entry point for the blocking FTP/FTPS transfer. Dispatches to the plain or
 /// TLS path, which both perform the same login → transfer → finalise sequence.
 fn ftp_blocking(p: BlockingParams) -> Result<(), DownloadEngineError> {
-    let addr = format!("{}:{}", p.host, p.port)
-        .parse::<std::net::SocketAddr>()
-        .map_err(|_| DownloadEngineError::InvalidUrl)?;
-
-    let tcp = TcpStream::connect_timeout(&addr, p.connect_timeout)
-        .map_err(|e| DownloadEngineError::FtpError(format!("connect: {e}")))?;
+    let mut last_error = None;
+    let mut connected = None;
+    let started = Instant::now();
+    for address in &p.addresses {
+        let remaining = p.connect_timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(address, remaining) {
+            Ok(stream) => {
+                connected = Some(stream);
+                break;
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    let tcp = connected.ok_or_else(|| {
+        DownloadEngineError::FtpError(format!(
+            "connect: {}",
+            last_error
+                .map(|error| error.to_string())
+                .unwrap_or_else(|| "no usable server address".to_owned())
+        ))
+    })?;
+    let control_ip = tcp.peer_addr().map_err(DownloadEngineError::Io)?.ip();
     tcp.set_read_timeout(Some(p.read_timeout))
         .map_err(DownloadEngineError::Io)?;
 
@@ -576,9 +606,17 @@ fn ftp_blocking(p: BlockingParams) -> Result<(), DownloadEngineError> {
             .map_err(DownloadEngineError::Io)?;
         tcp.set_write_timeout(Some(p.tls_handshake_timeout))
             .map_err(DownloadEngineError::Io)?;
-        ftp_blocking_tls(tcp, p)
+        ftp_blocking_tls(tcp, p, control_ip)
     } else {
-        ftp_blocking_plain(tcp, p)
+        ftp_blocking_plain(tcp, p, control_ip)
+    }
+}
+
+fn ftp_passive_data_addr(control_ip: IpAddr, passive_addr: SocketAddr) -> SocketAddr {
+    if is_blocked_target(passive_addr.ip(), false) {
+        SocketAddr::new(control_ip, passive_addr.port())
+    } else {
+        passive_addr
     }
 }
 
@@ -657,11 +695,29 @@ where
 
 // ── Plain FTP path ─────────────────────────────────────────────────────────────
 
-fn ftp_blocking_plain(tcp: TcpStream, p: BlockingParams) -> Result<(), DownloadEngineError> {
+fn ftp_blocking_plain(
+    tcp: TcpStream,
+    p: BlockingParams,
+    control_ip: IpAddr,
+) -> Result<(), DownloadEngineError> {
     use suppaftp::FtpStream;
 
+    let connect_timeout = p.connect_timeout;
+    let read_timeout = p.read_timeout;
     let mut stream = FtpStream::connect_with_stream(tcp)
-        .map_err(|e| DownloadEngineError::FtpError(e.to_string()))?;
+        .map_err(|e| DownloadEngineError::FtpError(e.to_string()))?
+        .passive_stream_builder(move |passive_addr| {
+            let addr = ftp_passive_data_addr(control_ip, passive_addr);
+            let stream = TcpStream::connect_timeout(&addr, connect_timeout)
+                .map_err(suppaftp::FtpError::ConnectionError)?;
+            stream
+                .set_read_timeout(Some(read_timeout))
+                .map_err(suppaftp::FtpError::ConnectionError)?;
+            stream
+                .set_write_timeout(Some(read_timeout))
+                .map_err(suppaftp::FtpError::ConnectionError)?;
+            Ok(stream)
+        });
 
     let user = p.username.as_deref().unwrap_or("anonymous");
     // Active mode (PORT) is not implemented; PASV is always used.
@@ -705,7 +761,11 @@ fn ftp_blocking_plain(tcp: TcpStream, p: BlockingParams) -> Result<(), DownloadE
 
 // ── FTPS path ─────────────────────────────────────────────────────────────────
 
-fn ftp_blocking_tls(tcp: TcpStream, p: BlockingParams) -> Result<(), DownloadEngineError> {
+fn ftp_blocking_tls(
+    tcp: TcpStream,
+    p: BlockingParams,
+    control_ip: IpAddr,
+) -> Result<(), DownloadEngineError> {
     use suppaftp::{RustlsConnector, RustlsFtpStream};
 
     let root_store = {
@@ -739,7 +799,8 @@ fn ftp_blocking_tls(tcp: TcpStream, p: BlockingParams) -> Result<(), DownloadEng
     let connect_timeout = p.connect_timeout;
     let plain = RustlsFtpStream::connect_with_stream(tcp)
         .map_err(|e| DownloadEngineError::FtpError(e.to_string()))?
-        .passive_stream_builder(move |addr| {
+        .passive_stream_builder(move |passive_addr| {
+            let addr = ftp_passive_data_addr(control_ip, passive_addr);
             let stream = TcpStream::connect_timeout(&addr, connect_timeout)
                 .map_err(suppaftp::FtpError::ConnectionError)?;
             stream
@@ -940,14 +1001,18 @@ fn is_retryable_ftp_error(e: &DownloadEngineError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{error::Error, path::PathBuf};
+    use std::{
+        error::Error,
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+        path::PathBuf,
+    };
 
     use fetchx_models::{
         DownloadId, DownloadItem, DownloadSource, EngineKind, FileName, Timestamp,
     };
     use fetchx_storage::{Database, DownloadRepository};
 
-    use super::{FtpEngine, parse_ftp_url};
+    use super::{FtpEngine, ftp_passive_data_addr, parse_ftp_url};
     use crate::DownloadEngineError;
 
     // ── URL parsing ──────────────────────────────────────────────────────────
@@ -978,6 +1043,19 @@ mod tests {
         assert_eq!(host, "secure.example.com");
         assert_eq!(port, 21);
         assert_eq!(path, "/private/archive.zip");
+    }
+
+    #[test]
+    fn ftp_passive_private_address_uses_control_host() {
+        let control_ip = IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8));
+        let private_addr = SocketAddr::from(([127, 0, 0, 1], 50000));
+        assert_eq!(
+            ftp_passive_data_addr(control_ip, private_addr),
+            SocketAddr::new(control_ip, 50000)
+        );
+
+        let public_addr = SocketAddr::from(([1, 1, 1, 1], 50001));
+        assert_eq!(ftp_passive_data_addr(control_ip, public_addr), public_addr);
     }
 
     #[test]

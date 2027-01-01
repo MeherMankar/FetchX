@@ -18,7 +18,7 @@ use fetchx_models::{
 };
 use fetchx_storage::DownloadRepository;
 use reqwest::{
-    Client, Response, StatusCode, Url,
+    Client, Method, Response, StatusCode, Url,
     header::{
         ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE,
         LAST_MODIFIED, LOCATION, RANGE, RETRY_AFTER,
@@ -51,6 +51,7 @@ const MAX_SEGMENT_ATTEMPTS: u8 = 4;
 const MAX_HTTP_SOURCE_URLS: usize = 16;
 const MAX_HTTP_SOURCE_URL_LENGTH: usize = 8192;
 const MAX_HTTP_SOURCE_SET_BYTES: u64 = 256 * 1024;
+const ED2K_PART_SIZE: u64 = 9_728_000;
 
 #[cfg(any(test, feature = "phase30-queue-fault-injection"))]
 static INJECTED_WRITE_FAILURES: std::sync::Mutex<Vec<(String, std::io::ErrorKind)>> =
@@ -133,7 +134,16 @@ struct BodyContext {
     expected_updated_at: Timestamp,
     total_bytes: Option<u64>,
     expected_response_bytes: Option<u64>,
+    expected_source_size: Option<u64>,
+    expected_source_md4: Option<String>,
     temporary_path: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Ed2kSourceOverride {
+    pub url: Url,
+    pub size: u64,
+    pub hash: String,
 }
 
 struct SegmentedContext {
@@ -347,10 +357,53 @@ where
                     bandwidth: BandwidthControl::default(),
                 },
                 false,
+                None,
             )
             .await;
         drop((pause_sender, limit_sender));
         result
+    }
+
+    pub(crate) async fn download_ed2k(
+        &self,
+        id: DownloadId,
+        cancellation: watch::Receiver<bool>,
+        source: Ed2kSourceOverride,
+    ) -> Result<DownloadItem, DownloadEngineError> {
+        let (_pause_sender, pause) = watch::channel(false);
+        let (_limit_sender, connection_limit) =
+            watch::channel(self.config.adaptive.max_concurrency);
+        self.download_managed_ed2k(
+            id,
+            ManagedDownloadControl {
+                cancellation,
+                pause,
+                connection_limit,
+                resource_demand: None,
+                bandwidth: BandwidthControl::default(),
+            },
+            source,
+        )
+        .await
+    }
+
+    pub(crate) async fn download_managed_ed2k(
+        &self,
+        id: DownloadId,
+        control: ManagedDownloadControl,
+        source: Ed2kSourceOverride,
+    ) -> Result<DownloadItem, DownloadEngineError> {
+        let url = parse_http_url_with_private_policy(
+            source.url.as_str(),
+            self.allow_loopback_benchmark_target(),
+        )?;
+        self.download_controlled(
+            id,
+            control,
+            false,
+            Some(Ed2kSourceOverride { url, ..source }),
+        )
+        .await
     }
 
     /// Like [`download`] but carries browser-supplied context headers
@@ -478,6 +531,7 @@ where
         id: DownloadId,
         mut control: ManagedDownloadControl,
         already_downloading: bool,
+        ed2k_source: Option<Ed2kSourceOverride>,
     ) -> Result<DownloadItem, DownloadEngineError> {
         let _credentials_cleanup = RetryCredentialCleanup {
             credentials: &self.retry_credentials,
@@ -520,13 +574,23 @@ where
             .get(id)
             .await?
             .ok_or(DownloadEngineError::NotFound(id))?;
-        let sources = load_http_multi_source_set(current_item.destination()).await?;
+        let sources = if ed2k_source.is_none() {
+            load_http_multi_source_set(current_item.destination()).await?
+        } else {
+            None
+        };
         let is_multi_source = sources.is_some();
         let result = if let Some(source_set) = sources {
             Box::pin(self.download_multi_source(id, source_set, &mut control)).await
         } else {
-            let mut result =
-                Box::pin(self.download_prepared(id, already_downloading, None, &mut control)).await;
+            let mut result = Box::pin(self.download_prepared(
+                id,
+                already_downloading,
+                None,
+                ed2k_source.as_ref(),
+                &mut control,
+            ))
+            .await;
             let retry_started_at = Instant::now();
             let mut failed_attempts = 0_u8;
 
@@ -534,7 +598,10 @@ where
                 if !is_retryable_body_failure(error) {
                     break;
                 }
-                match self.can_resume_after_body_failure(id).await {
+                match self
+                    .can_resume_after_body_failure(id, ed2k_source.as_ref())
+                    .await
+                {
                     Ok(true) => {}
                     Ok(false) => break,
                     Err(error) => {
@@ -574,7 +641,14 @@ where
                     result = Err(error);
                     break;
                 }
-                result = Box::pin(self.download_prepared(id, true, None, &mut control)).await;
+                result = Box::pin(self.download_prepared(
+                    id,
+                    true,
+                    None,
+                    ed2k_source.as_ref(),
+                    &mut control,
+                ))
+                .await;
             }
             result
         };
@@ -633,6 +707,7 @@ where
                     )?,
                     &current_temporary,
                     current_item.destination(),
+                    None,
                 )
                 .await?
         {
@@ -718,6 +793,7 @@ where
                 id,
                 current.status() == DownloadStatus::Downloading,
                 Some(&url),
+                None,
                 control,
             ))
             .await
@@ -902,7 +978,7 @@ where
         let segment_count =
             segmented_layout(&temporary_path, self.config.segment_count, total_size).await?;
         if let Some(completed) = self
-            .recover_finalization(&item, &first_url, &temporary_path, item.destination())
+            .recover_finalization(&item, &first_url, &temporary_path, item.destination(), None)
             .await?
         {
             return Ok(completed);
@@ -1023,6 +1099,7 @@ where
     async fn can_resume_after_body_failure(
         &self,
         id: DownloadId,
+        ed2k_source: Option<&Ed2kSourceOverride>,
     ) -> Result<bool, DownloadEngineError> {
         let item = self
             .repository
@@ -1041,10 +1118,13 @@ where
             return Ok(false);
         };
         let expected_total_size = identity.total_size.or(item.progress().total_bytes());
-        let url = parse_http_url_with_private_policy(
-            item.source().url(),
-            self.allow_loopback_benchmark_target(),
-        )?;
+        let url = match ed2k_source {
+            Some(source) => source.url.clone(),
+            None => parse_http_url_with_private_policy(
+                item.source().url(),
+                self.allow_loopback_benchmark_target(),
+            )?,
+        };
         let incomplete = expected_total_size.is_none_or(|total_size| partial_size < total_size);
         Ok(incomplete
             && (identity.validator.is_some()
@@ -1056,6 +1136,7 @@ where
         id: DownloadId,
         already_downloading: bool,
         source_override: Option<&Url>,
+        ed2k_source: Option<&Ed2kSourceOverride>,
         control: &mut ManagedDownloadControl,
     ) -> Result<DownloadItem, DownloadEngineError> {
         let mut item = self
@@ -1063,12 +1144,15 @@ where
             .get(id)
             .await?
             .ok_or(DownloadEngineError::NotFound(id))?;
-        if item.source().engine() != EngineKind::DirectHttp {
+        if item.source().engine() != EngineKind::DirectHttp
+            && !(ed2k_source.is_some() && item.source().engine() == EngineKind::Ed2k)
+        {
             return Err(DownloadEngineError::EngineMismatch);
         }
-        let url = match source_override {
-            Some(url) => url.clone(),
-            None => parse_http_url_with_private_policy(
+        let url = match (source_override, ed2k_source) {
+            (Some(url), _) => url.clone(),
+            (None, Some(source)) => source.url.clone(),
+            (None, None) => parse_http_url_with_private_policy(
                 item.source().url(),
                 self.allow_loopback_benchmark_target(),
             )?,
@@ -1076,7 +1160,7 @@ where
         let destination = item.destination().to_path_buf();
         let temporary_path = temporary_path(&destination);
         if let Some(completed) = self
-            .recover_finalization(&item, &url, &temporary_path, &destination)
+            .recover_finalization(&item, &url, &temporary_path, &destination, ed2k_source)
             .await?
         {
             return Ok(completed);
@@ -1104,9 +1188,14 @@ where
             .as_ref()
             .map(|id| id.extra_headers.clone())
             .unwrap_or_default();
-        let primary_url = parse_http_url_with_private_policy(
-            item.source().url(),
-            self.allow_loopback_benchmark_target(),
+        let primary_url = ed2k_source.map_or_else(
+            || {
+                parse_http_url_with_private_policy(
+                    item.source().url(),
+                    self.allow_loopback_benchmark_target(),
+                )
+            },
+            |source| Ok(source.url.clone()),
         )?;
         let extra_headers = context_headers_for_source(&stored_headers, &url, &primary_url);
         let can_resume_without_validator = stored_identity.as_ref().is_some_and(|identity| {
@@ -1141,7 +1230,8 @@ where
             )
             .await?;
         let initial_validator = response_validator(&response);
-        let segmentation_enabled = (2..=64).contains(&self.config.segment_count)
+        let segmentation_enabled = ed2k_source.is_none()
+            && (2..=64).contains(&self.config.segment_count)
             && self.config.minimum_segmented_file_size > 0;
         let supports_ranges = response
             .headers()
@@ -1299,6 +1389,14 @@ where
         } else {
             parse_content_length(&response)?
         };
+        if let Some(expected_size) = ed2k_source.map(|source| source.size)
+            && total_bytes.is_some_and(|total_bytes| total_bytes != expected_size)
+        {
+            return Err(DownloadEngineError::IncompleteResponse {
+                expected: expected_size,
+                actual: total_bytes.unwrap_or_default(),
+            });
+        }
         if append && resume_validator.is_none() && stored_total_size != total_bytes {
             return Err(DownloadEngineError::RangeMismatch);
         }
@@ -1342,6 +1440,8 @@ where
                 expected_updated_at,
                 total_bytes,
                 expected_response_bytes,
+                expected_source_size: ed2k_source.map(|source| source.size),
+                expected_source_md4: ed2k_source.map(|source| source.hash.clone()),
                 temporary_path,
             },
             control,
@@ -1355,6 +1455,7 @@ where
         url: &Url,
         temporary: &Path,
         destination: &Path,
+        ed2k_source: Option<&Ed2kSourceOverride>,
     ) -> Result<Option<DownloadItem>, DownloadEngineError> {
         let Some(identity) = load_resource_identity(temporary).await? else {
             return Ok(None);
@@ -1373,6 +1474,12 @@ where
         };
         if temporary_metadata.len() != expected_size {
             return Ok(None);
+        }
+        if let Some(source) = ed2k_source {
+            if expected_size != source.size {
+                return Ok(None);
+            }
+            verify_ed2k_hash(temporary, &source.hash).await?;
         }
 
         let expected_sidecar = load_expected_sha256(destination).await?;
@@ -1472,7 +1579,7 @@ where
             }
         }
 
-        self.recover_finalization(item, &url, &temporary, item.destination())
+        self.recover_finalization(item, &url, &temporary, item.destination(), None)
             .await
     }
 
@@ -2453,6 +2560,8 @@ where
             expected_updated_at: mut persisted_updated_at,
             total_bytes,
             expected_response_bytes,
+            expected_source_size,
+            expected_source_md4,
             temporary_path,
         } = context;
         let mut downloading_started = item.status() == DownloadStatus::Downloading;
@@ -2636,6 +2745,17 @@ where
                     expected: downloaded_bytes,
                     actual: actual_size,
                 });
+            }
+            if let Some(expected_size) = expected_source_size
+                && actual_size != expected_size
+            {
+                return Err(DownloadEngineError::IncompleteResponse {
+                    expected: expected_size,
+                    actual: actual_size,
+                });
+            }
+            if let Some(expected_hash) = expected_source_md4.as_deref() {
+                verify_ed2k_hash(&temporary_path, expected_hash).await?;
             }
             self.persist_if_status(&item, DownloadStatus::Downloading, persisted_updated_at)
                 .await?;
@@ -2908,7 +3028,7 @@ where
         id: DownloadId,
         control: ManagedDownloadControl,
     ) -> Result<DownloadItem, DownloadEngineError> {
-        self.download_controlled(id, control, false).await
+        self.download_controlled(id, control, false, None).await
     }
 }
 
@@ -2938,7 +3058,7 @@ fn parse_http_url_with_private_policy(
     Ok(url)
 }
 
-fn redirect_has_safe_structure(previous: &Url, next: &Url) -> bool {
+pub(crate) fn redirect_has_safe_structure(previous: &Url, next: &Url) -> bool {
     let Some(host) = next.host_str() else {
         return false;
     };
@@ -2952,7 +3072,7 @@ fn redirect_has_safe_structure(previous: &Url, next: &Url) -> bool {
     !host.is_empty()
 }
 
-fn redirect_target_is_safe(previous: &Url, next: &Url) -> bool {
+pub(crate) fn redirect_target_is_safe(previous: &Url, next: &Url) -> bool {
     if !redirect_has_safe_structure(previous, next) {
         return false;
     }
@@ -3016,7 +3136,7 @@ fn is_local_or_private_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-fn is_blocked_target(ip: std::net::IpAddr, allow_loopback_fixture: bool) -> bool {
+pub(crate) fn is_blocked_target(ip: std::net::IpAddr, allow_loopback_fixture: bool) -> bool {
     is_local_or_private_ip(ip) && !(allow_loopback_fixture && ip.is_loopback())
 }
 
@@ -3099,6 +3219,138 @@ pub async fn safe_http_client_for_url(
         .resolve_to_addrs(host, &addresses)
         .build()
         .map_err(DownloadEngineError::ClientConfiguration)
+}
+
+pub(crate) struct SafeHttpRequestConfig<'a> {
+    pub connect_timeout: Duration,
+    pub read_timeout: Duration,
+    pub request_timeout: Option<Duration>,
+    pub user_agent: Option<&'a str>,
+    pub proxy_url: Option<&'a str>,
+    pub allow_loopback_fixture: bool,
+}
+
+pub(crate) async fn send_safe_http_request(
+    method: Method,
+    initial_url: &Url,
+    config: &SafeHttpRequestConfig<'_>,
+    headers_for_url: impl Fn(&Url) -> Vec<(String, String)>,
+) -> Result<(Response, Url), DownloadEngineError> {
+    const MAX_REDIRECTS: u8 = 10;
+
+    let mut url = initial_url.clone();
+    for redirect_count in 0..=MAX_REDIRECTS {
+        let client = safe_http_client_for_url_with_config(&url, config).await?;
+        let mut request = client.request(method.clone(), url.clone());
+        for (name, value) in headers_for_url(&url) {
+            request = request.header(name, value);
+        }
+        let response = request.send().await.map_err(DownloadEngineError::Request)?;
+        if !matches!(
+            response.status(),
+            StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT
+        ) {
+            return Ok((response, url));
+        }
+        if redirect_count == MAX_REDIRECTS {
+            return Err(DownloadEngineError::InvalidUrl);
+        }
+        let location = response
+            .headers()
+            .get(LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or(DownloadEngineError::InvalidUrl)?;
+        let next_url = response
+            .url()
+            .join(location)
+            .map_err(|_| DownloadEngineError::InvalidUrl)?;
+        if !redirect_has_safe_structure(&url, &next_url) {
+            return Err(DownloadEngineError::InvalidUrl);
+        }
+        url = next_url;
+    }
+    Err(DownloadEngineError::InvalidUrl)
+}
+
+async fn safe_http_client_for_url_with_config(
+    url: &Url,
+    config: &SafeHttpRequestConfig<'_>,
+) -> Result<Client, DownloadEngineError> {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(DownloadEngineError::InvalidUrl);
+    }
+    let host = url.host_str().ok_or(DownloadEngineError::InvalidUrl)?;
+    let port = url
+        .port_or_known_default()
+        .ok_or(DownloadEngineError::InvalidUrl)?;
+    let addresses = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![SocketAddr::new(ip, port)]
+    } else {
+        tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|_| DownloadEngineError::InvalidUrl)?
+            .collect::<Vec<_>>()
+    };
+    if addresses.is_empty()
+        || addresses
+            .iter()
+            .any(|address| is_blocked_target(address.ip(), config.allow_loopback_fixture))
+    {
+        return Err(DownloadEngineError::InvalidUrl);
+    }
+
+    let mut builder = Client::builder()
+        .connect_timeout(config.connect_timeout)
+        .read_timeout(config.read_timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, &addresses);
+    if let Some(timeout) = config.request_timeout {
+        builder = builder.timeout(timeout);
+    }
+    if let Some(user_agent) = config.user_agent {
+        builder = builder.user_agent(user_agent);
+    }
+    if let Some(proxy_url) = config.proxy_url {
+        builder = builder.proxy(
+            reqwest::Proxy::all(proxy_url).map_err(DownloadEngineError::ClientConfiguration)?,
+        );
+    } else {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(DownloadEngineError::ClientConfiguration)
+}
+
+pub(crate) async fn read_response_limited(
+    mut response: Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, DownloadEngineError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(DownloadEngineError::InvalidUrl);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(DownloadEngineError::Request)?
+    {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(DownloadEngineError::InvalidUrl);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 fn same_http_target(response: &Url, requested: &Url) -> bool {
@@ -3999,6 +4251,58 @@ async fn verify_sha256(temporary: &Path, expected: &str) -> Result<(), DownloadE
     Ok(())
 }
 
+async fn verify_ed2k_hash(path: &Path, expected: &str) -> Result<(), DownloadEngineError> {
+    let mut file = File::open(path).await.map_err(DownloadEngineError::Io)?;
+    let multipart = file
+        .metadata()
+        .await
+        .map_err(DownloadEngineError::Io)?
+        .len()
+        > ED2K_PART_SIZE;
+    let mut hasher = md4::Md4::new();
+    let mut part_hasher = md4::Md4::new();
+    let mut part_bytes = 0_u64;
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .await
+            .map_err(DownloadEngineError::Io)?;
+        if read == 0 {
+            break;
+        }
+        if !multipart {
+            hasher.update(&buffer[..read]);
+            continue;
+        }
+
+        let mut chunk = &buffer[..read];
+        while !chunk.is_empty() {
+            let remaining = (ED2K_PART_SIZE - part_bytes) as usize;
+            let part = chunk.len().min(remaining);
+            part_hasher.update(&chunk[..part]);
+            part_bytes += part as u64;
+            chunk = &chunk[part..];
+            if part_bytes == ED2K_PART_SIZE {
+                hasher.update(part_hasher.finalize_reset());
+                part_bytes = 0;
+            }
+        }
+    }
+    if multipart && part_bytes > 0 {
+        hasher.update(part_hasher.finalize());
+    }
+    let actual = hex::encode(hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(DownloadEngineError::MetalinkChecksumMismatch {
+            algorithm: "ed2k-md4".to_owned(),
+            expected: expected.to_ascii_lowercase(),
+            actual,
+        });
+    }
+    Ok(())
+}
+
 async fn load_expected_sha256(destination: &Path) -> Result<Option<String>, DownloadEngineError> {
     let mut sidecar = destination.as_os_str().to_os_string();
     sidecar.push(".fetchx.sha256");
@@ -4037,9 +4341,10 @@ async fn remove_expected_sha256(destination: &Path) {
 #[cfg(test)]
 mod tests {
     use super::{
-        DirectHttpEngine, ResourceIdentity, context_headers_for_source, is_blocked_target,
-        redirect_target_is_safe, remove_published_temporary, resource_identity_path,
-        save_resource_identity, temporary_path, validate_http_source_url,
+        DirectHttpEngine, ED2K_PART_SIZE, ResourceIdentity, context_headers_for_source,
+        is_blocked_target, redirect_target_is_safe, remove_published_temporary,
+        resource_identity_path, save_resource_identity, temporary_path, validate_http_source_url,
+        verify_ed2k_hash,
     };
     use fetchx_core::DownloadStateMachine;
     use fetchx_models::{
@@ -4047,7 +4352,30 @@ mod tests {
     };
     use fetchx_storage::{Database, DownloadRepository};
     use reqwest::Url;
+    use sha2::Digest as _;
     use std::{error::Error, path::Path};
+
+    #[tokio::test]
+    async fn verifies_ed2k_multipart_hash() {
+        const PART_SIZE: usize = ED2K_PART_SIZE as usize;
+
+        let body = vec![0x5a; PART_SIZE + 37];
+        let mut expected = md4::Md4::new();
+        expected.update(md4::Md4::digest(&body[..PART_SIZE]));
+        expected.update(md4::Md4::digest(&body[PART_SIZE..]));
+        let expected = hex::encode(expected.finalize());
+        let directory = tempfile::tempdir().expect("create ED2K test directory");
+        let path = directory.path().join("multipart.bin");
+        tokio::fs::write(&path, &body)
+            .await
+            .expect("write ED2K test data");
+
+        verify_ed2k_hash(&path, &expected)
+            .await
+            .expect("multipart ED2K hash should match");
+        let raw_md4 = hex::encode(md4::Md4::digest(&body));
+        assert!(verify_ed2k_hash(&path, &raw_md4).await.is_err());
+    }
 
     #[tokio::test]
     async fn published_download_cleanup_removes_resume_metadata() {

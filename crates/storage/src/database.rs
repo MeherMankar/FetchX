@@ -96,6 +96,11 @@ pub(crate) static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| Migrator {
             "add_ytdlp_subtitle_options",
             include_str!("../../../migrations/0016_add_ytdlp_subtitle_options.sql"),
         ),
+        embedded_migration(
+            17,
+            "allow_ed2k_engine_kind",
+            include_str!("../../../migrations/0017_allow_ed2k_engine_kind.sql"),
+        ),
     ]),
     ..Migrator::DEFAULT
 });

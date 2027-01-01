@@ -518,6 +518,10 @@ impl RuntimeResourceManager {
                 policy.engine_bandwidth_limits.direct_http_bytes_per_second,
             ),
             (
+                EngineKind::Ed2k,
+                policy.engine_bandwidth_limits.direct_http_bytes_per_second,
+            ),
+            (
                 EngineKind::Hls,
                 policy.engine_bandwidth_limits.hls_bytes_per_second,
             ),
@@ -3004,6 +3008,7 @@ mod tests {
             .engine_bandwidth_limits
             .native_torrent_bytes_per_second = Some(1500);
         policy.engine_bandwidth_limits.hls_bytes_per_second = Some(1200);
+        policy.engine_bandwidth_limits.direct_http_bytes_per_second = Some(900);
         let resources = RuntimeResourceManager::new(&policy).expect("valid resource policy");
         let native_torrent = resources
             .bandwidth_for(EngineKind::NativeTorrent, None)
@@ -3011,11 +3016,19 @@ mod tests {
         let yt_dlp = resources
             .bandwidth_for(EngineKind::YtDlp, None)
             .expect("yt-dlp limits should be created");
+        let ed2k = resources
+            .bandwidth_for(EngineKind::Ed2k, None)
+            .expect("ED2K limits should be created");
         assert_eq!(
             native_torrent.external_download_rate_bytes_per_second,
             Some(1500)
         );
         assert_eq!(yt_dlp.external_download_rate_bytes_per_second, Some(2000));
+        assert_eq!(ed2k.external_download_rate_bytes_per_second, Some(900));
+        assert_eq!(
+            ed2k.engine.expect("ED2K engine limiter").bytes_per_second(),
+            900
+        );
         assert_eq!(
             resources
                 .bandwidth_for(EngineKind::Hls, None)
